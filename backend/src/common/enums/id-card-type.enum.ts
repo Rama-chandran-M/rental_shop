@@ -1,0 +1,5 @@
+export enum IdCardType {
+  AADHAAR = 'AADHAAR',
+  DRIVING_LICENSE = 'DRIVING_LICENSE',
+  VOTER_ID = 'VOTER_ID',
+}

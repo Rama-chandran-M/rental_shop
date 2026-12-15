@@ -1,0 +1,233 @@
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import { MongooseModule } from '@nestjs/mongoose';
+import { Test, TestingModule } from '@nestjs/testing';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import * as request from 'supertest';
+import configuration from '../src/config/configuration';
+import { AppConfigController } from '../src/app-config.controller';
+import { BillsModule } from '../src/bills/bills.module';
+import { ToolsModule } from '../src/tools/tools.module';
+import { BillStatus, ReturnStatus } from '../src/common/enums/bill-status.enum';
+import { IdCardType } from '../src/common/enums/id-card-type.enum';
+import { PaymentMethod } from '../src/common/enums/payment-method.enum';
+
+describe('Bills & Tools Rental Workflow (e2e)', () => {
+  let app: INestApplication;
+  let mongod: MongoMemoryServer;
+
+  beforeAll(async () => {
+    mongod = await MongoMemoryServer.create();
+    const uri = mongod.getUri();
+
+    const moduleFixture: TestingModule = await Test.createTestingModule({
+      imports: [
+        ConfigModule.forRoot({
+          isGlobal: true,
+          load: [
+            () => ({
+              ...configuration(),
+              mongodbUri: uri,
+              seedDefaultTools: true,
+            }),
+          ],
+        }),
+        MongooseModule.forRoot(uri),
+        ToolsModule,
+        BillsModule,
+      ],
+      controllers: [AppConfigController],
+    }).compile();
+
+    app = moduleFixture.createNestApplication();
+    app.setGlobalPrefix('api');
+    app.useGlobalPipes(
+      new ValidationPipe({
+        whitelist: true,
+        transform: true,
+        forbidNonWhitelisted: true,
+      }),
+    );
+    await app.init();
+  }, 60000);
+
+  afterAll(async () => {
+    if (app) {
+      await app.close();
+    }
+    if (mongod) {
+      await mongod.stop();
+    }
+  });
+
+  it('seeds 20 default tools on startup', async () => {
+    const res = await request(app.getHttpServer()).get('/api/tools').expect(200);
+    expect(res.body.length).toBe(20);
+  });
+
+  it('rejects mobile numbers that are not exactly 10 digits', async () => {
+    const toolsRes = await request(app.getHttpServer()).get('/api/tools').expect(200);
+    const toolId = toolsRes.body[0]._id;
+
+    await request(app.getHttpServer())
+      .post('/api/bills')
+      .send({
+        customerName: 'Short Number',
+        customerAddress: '123 Main Rd',
+        mobileNumber: '987654321',
+        idCardType: IdCardType.AADHAAR,
+        items: [{ toolId, quantity: 1 }],
+      })
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .post('/api/bills')
+      .send({
+        customerName: 'Long Number',
+        customerAddress: '123 Main Rd',
+        mobileNumber: '98765432101',
+        idCardType: IdCardType.AADHAAR,
+        items: [{ toolId, quantity: 1 }],
+      })
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .post('/api/bills')
+      .send({
+        customerName: 'Alpha Number',
+        customerAddress: '123 Main Rd',
+        mobileNumber: '98765abc10',
+        idCardType: IdCardType.AADHAAR,
+        items: [{ toolId, quantity: 1 }],
+      })
+      .expect(400);
+  });
+
+  it('handles full lifecycle: create bill, search, 26h/50h billing, staggered returns, partial payments, and closure', async () => {
+    // 1. Create 3 custom tools (no stock fields)
+    const t1Res = await request(app.getHttpServer())
+      .post('/api/tools')
+      .send({ name: 'Custom Hammer Drill', category: 'Drilling', dailyRate: 200 })
+      .expect(201);
+    const t2Res = await request(app.getHttpServer())
+      .post('/api/tools')
+      .send({ name: 'Custom Angle Grinder', category: 'Grinding', dailyRate: 150 })
+      .expect(201);
+    const t3Res = await request(app.getHttpServer())
+      .post('/api/tools')
+      .send({ name: 'Custom Marble Cutter', category: 'Cutting', dailyRate: 300 })
+      .expect(201);
+
+    const t1 = t1Res.body;
+    const t2 = t2Res.body;
+    const t3 = t3Res.body;
+
+    const rentedAt = new Date('2026-12-10T10:00:00.000Z');
+
+    // 2. Create a 3-item bill
+    const billRes = await request(app.getHttpServer())
+      .post('/api/bills')
+      .send({
+        customerName: 'Karthik Rajan',
+        customerAddress: '42 Industrial Estate, Coimbatore',
+        mobileNumber: '9876543210',
+        idCardType: IdCardType.AADHAAR,
+        idCardNumber: '1234-5678-9012',
+        rentedAt: rentedAt.toISOString(),
+        items: [
+          { toolId: t1._id, quantity: 1 },
+          { toolId: t2._id, quantity: 1 },
+          { toolId: t3._id, quantity: 2 },
+        ],
+      })
+      .expect(201);
+
+    const bill = billRes.body;
+    expect(bill.status).toBe(BillStatus.OPEN);
+    expect(bill.returnStatus).toBe(ReturnStatus.PENDING);
+
+    // 3. Search by mobile number and customer name
+    const searchMobile = await request(app.getHttpServer())
+      .get('/api/bills?search=987654')
+      .expect(200);
+    expect(searchMobile.body.length).toBe(1);
+    expect(searchMobile.body[0].billNo).toBe(bill.billNo);
+
+    const searchName = await request(app.getHttpServer())
+      .get('/api/bills?search=karthik')
+      .expect(200);
+    expect(searchName.body.length).toBe(1);
+
+    // 4. Staggered Return Day 1 (25 hours -> 1 day): Return Hammer Drill (200) and pay 200 via UPI
+    const day1Return = new Date(rentedAt.getTime() + 25 * 60 * 60 * 1000);
+    const drillItem = bill.items.find((i: any) => i.toolId === t1._id);
+    const grinderItem = bill.items.find((i: any) => i.toolId === t2._id);
+    const cutterItem = bill.items.find((i: any) => i.toolId === t3._id);
+
+    const afterDay1 = await request(app.getHttpServer())
+      .post(`/api/bills/${bill._id}/return`)
+      .send({
+        returnedAt: day1Return.toISOString(),
+        returns: [{ itemId: drillItem._id, quantity: 1 }],
+        amountCollected: 200,
+        paymentMethod: PaymentMethod.UPI,
+      })
+      .expect(201);
+
+    expect(afterDay1.body.status).toBe(BillStatus.OPEN);
+    expect(afterDay1.body.returnStatus).toBe(ReturnStatus.PARTIALLY_RETURNED);
+    expect(afterDay1.body.finalizedAmount).toBe(200);
+    expect(afterDay1.body.paidAmount).toBe(200);
+
+    // 5. Staggered Return Day 2 (49 hours -> 2 days): Return Angle Grinder (2*150 = 300) + 1 Marble Cutter (2*300 = 600) -> added 900, pays 0 (will pay later)
+    const day2Return = new Date(rentedAt.getTime() + 49 * 60 * 60 * 1000);
+    const afterDay2 = await request(app.getHttpServer())
+      .post(`/api/bills/${bill._id}/return`)
+      .send({
+        returnedAt: day2Return.toISOString(),
+        returns: [
+          { itemId: grinderItem._id, quantity: 1 },
+          { itemId: cutterItem._id, quantity: 1 },
+        ],
+        amountCollected: 0,
+      })
+      .expect(201);
+
+    expect(afterDay2.body.status).toBe(BillStatus.OPEN);
+    expect(afterDay2.body.finalizedAmount).toBe(1100);
+    expect(afterDay2.body.paidAmount).toBe(200);
+
+    // 6. Staggered Return Day 3 (52 hours -> 3 days): Return remaining 1 Marble Cutter (3*300 = 900) -> total finalized 2000; pays 1000 CASH -> PARTIAL!
+    const day3Return = new Date(rentedAt.getTime() + 52 * 60 * 60 * 1000);
+    const afterDay3 = await request(app.getHttpServer())
+      .post(`/api/bills/${bill._id}/return`)
+      .send({
+        returnedAt: day3Return.toISOString(),
+        returns: [{ itemId: cutterItem._id, quantity: 1 }],
+        amountCollected: 1000,
+        paymentMethod: PaymentMethod.CASH,
+      })
+      .expect(201);
+
+    expect(afterDay3.body.returnStatus).toBe(ReturnStatus.ALL_RETURNED);
+    expect(afterDay3.body.status).toBe(BillStatus.PARTIAL);
+    expect(afterDay3.body.finalizedAmount).toBe(2000);
+    expect(afterDay3.body.paidAmount).toBe(1200);
+    expect(afterDay3.body.balanceDue).toBe(800);
+
+    // 7. Customer returns later to pay remaining 800 via UPI -> CLOSED!
+    const finalPay = await request(app.getHttpServer())
+      .post(`/api/bills/${bill._id}/payments`)
+      .send({
+        amount: 800,
+        method: PaymentMethod.UPI,
+        note: 'Final settlement',
+      })
+      .expect(201);
+
+    expect(finalPay.body.status).toBe(BillStatus.CLOSED);
+    expect(finalPay.body.paidAmount).toBe(2000);
+    expect(finalPay.body.balanceDue).toBe(0);
+    expect(finalPay.body.closedAt).toBeTruthy();
+  });
+});
