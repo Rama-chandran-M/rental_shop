@@ -45,18 +45,30 @@ jobs:
           java-version: '21'
 
       - name: Verify & prepare Android SDK
+        shell: bash
         run: |
+          set +o pipefail
           SDK_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          if [ ! -w "$SDK_HOME" ]; then
+            sudo chown "$(whoami)" "$SDK_HOME"
+            sudo mkdir -p "$SDK_HOME/platforms" "$SDK_HOME/licenses" "$SDK_HOME/build-tools"
+            sudo chown "$(whoami)" "$SDK_HOME/platforms" "$SDK_HOME/licenses" "$SDK_HOME/build-tools"
+          fi
           SDK_MANAGER=$(find "$SDK_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)
           if [ -z "$SDK_MANAGER" ]; then
             echo "Android sdkmanager not found under $SDK_HOME"
             exit 1
           fi
-          yes | "$SDK_MANAGER" --licenses > /dev/null 2>&1 || true
+          yes | "$SDK_MANAGER" --sdk_root="$SDK_HOME" --licenses > /dev/null 2>&1 || true
           COMPILE_SDK=$(grep -E 'compileSdkVersion\s*=' frontend/android/variables.gradle | sed -E 's/[^0-9]//g')
           if [ -n "$COMPILE_SDK" ] && [ ! -d "$SDK_HOME/platforms/android-$COMPILE_SDK" ]; then
             echo "Installing Android SDK platform android-$COMPILE_SDK..."
-            "$SDK_MANAGER" "platforms;android-$COMPILE_SDK"
+            yes | "$SDK_MANAGER" --sdk_root="$SDK_HOME" "platforms;android-$COMPILE_SDK" || \
+              yes | "$SDK_MANAGER" --sdk_root="$SDK_HOME" --channel=3 "platforms;android-$COMPILE_SDK" || {
+                echo "Failed to install platforms;android-$COMPILE_SDK. Available platforms:"
+                "$SDK_MANAGER" --sdk_root="$SDK_HOME" --list | grep "platforms;android-" || true
+                exit 1
+              }
           fi
 
       - name: Setup Gradle
