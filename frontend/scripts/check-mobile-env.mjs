@@ -70,6 +70,19 @@ for (const relPath of requiredFiles) {
   }
 }
 
+const manifestPath = path.join(
+  frontendDir,
+  'android/app/src/main/AndroidManifest.xml',
+);
+if (fs.existsSync(manifestPath)) {
+  const manifest = fs.readFileSync(manifestPath, 'utf8');
+  if (!manifest.includes('android:usesCleartextTraffic="true"')) {
+    errors.push(
+      'AndroidManifest.xml is missing android:usesCleartextTraffic="true"',
+    );
+  }
+}
+
 if (errors.length > 0) {
   console.error('Mobile preflight check failed:');
   for (const err of errors) {
