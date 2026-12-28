@@ -1,5 +1,7 @@
-import { env } from '../config/env';
+import { serverUrlStorage } from '../config/env';
 import {
+  AuthResponse,
+  AuthUser,
   Bill,
   DashboardStats,
   IdCardType,
@@ -8,16 +10,35 @@ import {
   Tool,
 } from '../types';
 
+const TOKEN_STORAGE_KEY = 'toolrent_auth_token';
+
+let unauthorizedHandler: (() => void) | null = null;
+
+export const authStorage = {
+  getToken: (): string | null => localStorage.getItem(TOKEN_STORAGE_KEY),
+  setToken: (token: string) => localStorage.setItem(TOKEN_STORAGE_KEY, token),
+  clearToken: () => localStorage.removeItem(TOKEN_STORAGE_KEY),
+  setUnauthorizedHandler: (handler: (() => void) | null) => {
+    unauthorizedHandler = handler;
+  },
+};
+
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(`${env.apiBaseUrl}${path}`, {
+  const token = authStorage.getToken();
+  const res = await fetch(`${serverUrlStorage.get()}${path}`, {
     headers: {
       'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(options?.headers ?? {}),
     },
     ...options,
   });
 
   if (!res.ok) {
+    if (res.status === 401 && !path.startsWith('/auth/login') && !path.startsWith('/auth/signup')) {
+      authStorage.clearToken();
+      unauthorizedHandler?.();
+    }
     let message = `Request failed (${res.status})`;
     try {
       const body = await res.json();
@@ -38,6 +59,24 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 export const api = {
   getConfig: () => request<PublicConfig>('/config'),
 
+  // Auth
+  signUp: (payload: {
+    fullName: string;
+    username: string;
+    pin: string;
+    confirmPin: string;
+  }) =>
+    request<AuthResponse>('/auth/signup', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  login: (payload: { username: string; pin: string }) =>
+    request<AuthResponse>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getMe: () => request<AuthUser>('/auth/me'),
+
   // Tools
   getTools: (params?: { search?: string; activeOnly?: boolean }) => {
     const qs = new URLSearchParams();
@@ -46,8 +85,6 @@ export const api = {
     const query = qs.toString();
     return request<Tool[]>(`/tools${query ? `?${query}` : ''}`);
   },
-  seedTools: () =>
-    request<{ seeded: number }>('/tools/seed', { method: 'POST' }),
   createTool: (payload: {
     name: string;
     category?: string;

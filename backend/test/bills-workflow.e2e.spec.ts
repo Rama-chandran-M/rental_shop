@@ -1,11 +1,14 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
-import { MongooseModule } from '@nestjs/mongoose';
+import { getConnectionToken, MongooseModule } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { Connection } from 'mongoose';
 import * as request from 'supertest';
 import configuration from '../src/config/configuration';
 import { AppConfigController } from '../src/app-config.controller';
+import { AuthModule } from '../src/auth/auth.module';
+import { DatabaseInitService } from '../src/database-init.service';
 import { BillsModule } from '../src/bills/bills.module';
 import { ToolsModule } from '../src/tools/tools.module';
 import { BillStatus, ReturnStatus } from '../src/common/enums/bill-status.enum';
@@ -15,6 +18,8 @@ import { PaymentMethod } from '../src/common/enums/payment-method.enum';
 describe('Bills & Tools Rental Workflow (e2e)', () => {
   let app: INestApplication;
   let mongod: MongoMemoryServer;
+  let connection: Connection;
+  let authToken: string;
 
   beforeAll(async () => {
     mongod = await MongoMemoryServer.create();
@@ -28,15 +33,16 @@ describe('Bills & Tools Rental Workflow (e2e)', () => {
             () => ({
               ...configuration(),
               mongodbUri: uri,
-              seedDefaultTools: true,
             }),
           ],
         }),
         MongooseModule.forRoot(uri),
+        AuthModule,
         ToolsModule,
         BillsModule,
       ],
       controllers: [AppConfigController],
+      providers: [DatabaseInitService],
     }).compile();
 
     app = moduleFixture.createNestApplication();
@@ -49,6 +55,7 @@ describe('Bills & Tools Rental Workflow (e2e)', () => {
       }),
     );
     await app.init();
+    connection = moduleFixture.get<Connection>(getConnectionToken());
   }, 60000);
 
   afterAll(async () => {
@@ -60,17 +67,99 @@ describe('Bills & Tools Rental Workflow (e2e)', () => {
     }
   });
 
-  it('seeds 20 default tools on startup', async () => {
-    const res = await request(app.getHttpServer()).get('/api/tools').expect(200);
-    expect(res.body.length).toBe(20);
+  it('creates required collections on startup with no default data and blocks unauthenticated API calls', async () => {
+    const collections = await connection.db!.listCollections().toArray();
+    const names = collections.map((c) => c.name);
+    expect(names).toEqual(
+      expect.arrayContaining(['users', 'tools', 'bills', 'counters']),
+    );
+
+    await request(app.getHttpServer()).get('/api/tools').expect(401);
+    await request(app.getHttpServer()).get('/api/bills').expect(401);
+  });
+
+  it('handles sign up (Full Name, Username, 4-digit PIN, Confirm PIN) and sign in (Username + PIN)', async () => {
+    // Reject non-4-digit PIN
+    await request(app.getHttpServer())
+      .post('/api/auth/signup')
+      .send({
+        fullName: 'Shop Owner',
+        username: 'owner1',
+        pin: '123',
+        confirmPin: '123',
+      })
+      .expect(400);
+
+    // Reject mismatched Confirm PIN
+    await request(app.getHttpServer())
+      .post('/api/auth/signup')
+      .send({
+        fullName: 'Shop Owner',
+        username: 'owner1',
+        pin: '1234',
+        confirmPin: '5678',
+      })
+      .expect(400);
+
+    // Valid Sign Up
+    const signupRes = await request(app.getHttpServer())
+      .post('/api/auth/signup')
+      .send({
+        fullName: 'Shop Owner',
+        username: 'owner1',
+        pin: '2580',
+        confirmPin: '2580',
+      })
+      .expect(201);
+
+    expect(signupRes.body.accessToken).toBeTruthy();
+    expect(signupRes.body.user.username).toBe('owner1');
+    expect(signupRes.body.user.fullName).toBe('Shop Owner');
+
+    // Duplicate username rejected
+    await request(app.getHttpServer())
+      .post('/api/auth/signup')
+      .send({
+        fullName: 'Another User',
+        username: 'OWNER1',
+        pin: '1111',
+        confirmPin: '1111',
+      })
+      .expect(409);
+
+    // Wrong PIN rejected
+    await request(app.getHttpServer())
+      .post('/api/auth/login')
+      .send({ username: 'owner1', pin: '9999' })
+      .expect(401);
+
+    // Valid Sign In using only username + PIN
+    const loginRes = await request(app.getHttpServer())
+      .post('/api/auth/login')
+      .send({ username: 'owner1', pin: '2580' })
+      .expect(200);
+
+    authToken = loginRes.body.accessToken;
+    expect(authToken).toBeTruthy();
+
+    const meRes = await request(app.getHttpServer())
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${authToken}`)
+      .expect(200);
+    expect(meRes.body.username).toBe('owner1');
   });
 
   it('rejects mobile numbers that are not exactly 10 digits', async () => {
-    const toolsRes = await request(app.getHttpServer()).get('/api/tools').expect(200);
-    const toolId = toolsRes.body[0]._id;
+    const toolRes = await request(app.getHttpServer())
+      .post('/api/tools')
+      .set('Authorization', `Bearer ${authToken}`)
+      .send({ name: 'Validation Test Drill', category: 'Drilling', dailyRate: 100 })
+      .expect(201);
+    const toolId = toolRes.body._id;
 
     await request(app.getHttpServer())
       .post('/api/bills')
+      .set('Authorization', `Bearer ${authToken}`)
       .send({
         customerName: 'Short Number',
         customerAddress: '123 Main Rd',
@@ -82,6 +171,7 @@ describe('Bills & Tools Rental Workflow (e2e)', () => {
 
     await request(app.getHttpServer())
       .post('/api/bills')
+      .set('Authorization', `Bearer ${authToken}`)
       .send({
         customerName: 'Long Number',
         customerAddress: '123 Main Rd',
@@ -93,6 +183,7 @@ describe('Bills & Tools Rental Workflow (e2e)', () => {
 
     await request(app.getHttpServer())
       .post('/api/bills')
+      .set('Authorization', `Bearer ${authToken}`)
       .send({
         customerName: 'Alpha Number',
         customerAddress: '123 Main Rd',
@@ -107,14 +198,17 @@ describe('Bills & Tools Rental Workflow (e2e)', () => {
     // 1. Create 3 custom tools (no stock fields)
     const t1Res = await request(app.getHttpServer())
       .post('/api/tools')
+      .set('Authorization', `Bearer ${authToken}`)
       .send({ name: 'Custom Hammer Drill', category: 'Drilling', dailyRate: 200 })
       .expect(201);
     const t2Res = await request(app.getHttpServer())
       .post('/api/tools')
+      .set('Authorization', `Bearer ${authToken}`)
       .send({ name: 'Custom Angle Grinder', category: 'Grinding', dailyRate: 150 })
       .expect(201);
     const t3Res = await request(app.getHttpServer())
       .post('/api/tools')
+      .set('Authorization', `Bearer ${authToken}`)
       .send({ name: 'Custom Marble Cutter', category: 'Cutting', dailyRate: 300 })
       .expect(201);
 
@@ -127,6 +221,7 @@ describe('Bills & Tools Rental Workflow (e2e)', () => {
     // 2. Create a 3-item bill
     const billRes = await request(app.getHttpServer())
       .post('/api/bills')
+      .set('Authorization', `Bearer ${authToken}`)
       .send({
         customerName: 'Karthik Rajan',
         customerAddress: '42 Industrial Estate, Coimbatore',
@@ -149,12 +244,14 @@ describe('Bills & Tools Rental Workflow (e2e)', () => {
     // 3. Search by mobile number and customer name
     const searchMobile = await request(app.getHttpServer())
       .get('/api/bills?search=987654')
+      .set('Authorization', `Bearer ${authToken}`)
       .expect(200);
     expect(searchMobile.body.length).toBe(1);
     expect(searchMobile.body[0].billNo).toBe(bill.billNo);
 
     const searchName = await request(app.getHttpServer())
       .get('/api/bills?search=karthik')
+      .set('Authorization', `Bearer ${authToken}`)
       .expect(200);
     expect(searchName.body.length).toBe(1);
 
@@ -166,6 +263,7 @@ describe('Bills & Tools Rental Workflow (e2e)', () => {
 
     const afterDay1 = await request(app.getHttpServer())
       .post(`/api/bills/${bill._id}/return`)
+      .set('Authorization', `Bearer ${authToken}`)
       .send({
         returnedAt: day1Return.toISOString(),
         returns: [{ itemId: drillItem._id, quantity: 1 }],
@@ -183,6 +281,7 @@ describe('Bills & Tools Rental Workflow (e2e)', () => {
     const day2Return = new Date(rentedAt.getTime() + 49 * 60 * 60 * 1000);
     const afterDay2 = await request(app.getHttpServer())
       .post(`/api/bills/${bill._id}/return`)
+      .set('Authorization', `Bearer ${authToken}`)
       .send({
         returnedAt: day2Return.toISOString(),
         returns: [
@@ -201,6 +300,7 @@ describe('Bills & Tools Rental Workflow (e2e)', () => {
     const day3Return = new Date(rentedAt.getTime() + 52 * 60 * 60 * 1000);
     const afterDay3 = await request(app.getHttpServer())
       .post(`/api/bills/${bill._id}/return`)
+      .set('Authorization', `Bearer ${authToken}`)
       .send({
         returnedAt: day3Return.toISOString(),
         returns: [{ itemId: cutterItem._id, quantity: 1 }],
@@ -218,6 +318,7 @@ describe('Bills & Tools Rental Workflow (e2e)', () => {
     // 7. Customer returns later to pay remaining 800 via UPI -> CLOSED!
     const finalPay = await request(app.getHttpServer())
       .post(`/api/bills/${bill._id}/payments`)
+      .set('Authorization', `Bearer ${authToken}`)
       .send({
         amount: 800,
         method: PaymentMethod.UPI,

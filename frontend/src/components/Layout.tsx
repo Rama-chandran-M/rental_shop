@@ -3,10 +3,11 @@ import {
   BookOpen,
   FilePlus2,
   LayoutDashboard,
+  LogOut,
   ReceiptText,
   Wrench,
 } from 'lucide-react';
-import { PublicConfig } from '../types';
+import { AuthUser, PublicConfig } from '../types';
 
 export type NavTab = 'dashboard' | 'new-bill' | 'bills' | 'tools' | 'guide';
 
@@ -14,7 +15,8 @@ interface LayoutProps {
   activeTab: NavTab;
   onTabChange: (tab: NavTab) => void;
   config: PublicConfig;
-  footerExtra?: ReactNode;
+  user?: AuthUser | null;
+  onLogout?: () => void;
   children: ReactNode;
 }
 
@@ -35,7 +37,8 @@ export function Layout({
   activeTab,
   onTabChange,
   config,
-  footerExtra,
+  user,
+  onLogout,
   children,
 }: LayoutProps) {
   return (
@@ -57,47 +60,59 @@ export function Layout({
               </div>
             </div>
 
-            {/* Desktop Navigation */}
-            <nav className="hidden md:flex flex-wrap items-center gap-1.5">
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id;
-                return (
+            {/* Desktop Navigation & User */}
+            <div className="flex items-center gap-2">
+              <nav className="hidden md:flex flex-wrap items-center gap-1.5">
+                {navItems.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onTabChange(item.id)}
+                      className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-amber-500 text-slate-950 font-semibold shadow-sm'
+                          : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4" />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </nav>
+
+              {user && onLogout && (
+                <div className="flex items-center gap-2 pl-2 md:border-l md:border-slate-700">
+                  <div className="hidden sm:block text-right leading-tight">
+                    <div className="text-xs font-semibold text-white truncate max-w-[120px]">
+                      {user.fullName}
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      @{user.username}
+                    </div>
+                  </div>
                   <button
-                    key={item.id}
                     type="button"
-                    onClick={() => onTabChange(item.id)}
-                    className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-amber-500 text-slate-950 font-semibold shadow-sm'
-                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                    }`}
+                    onClick={onLogout}
+                    title="Sign Out"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer"
                   >
-                    <Icon className="w-4 h-4" />
-                    <span>{item.label}</span>
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Sign Out</span>
                   </button>
-                );
-              })}
-            </nav>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </header>
 
-      <main
-        className={`flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 pt-4 sm:py-6 ${
-          footerExtra ? 'pb-4' : 'pb-20 md:pb-6'
-        }`}
-      >
+      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 pt-4 pb-20 sm:py-6">
         {children}
       </main>
-
-      {footerExtra && (
-        <footer className="border-t border-slate-200 bg-slate-100/80 py-2.5 pb-20 md:pb-2.5">
-          <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
-            {footerExtra}
-          </div>
-        </footer>
-      )}
 
       {/* Mobile Bottom Navigation */}
       <nav

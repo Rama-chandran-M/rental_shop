@@ -392,16 +392,16 @@ export function UpdateBillModal({
               </h3>
 
               {hasUnreturnedItems && (
-                <div className="flex flex-wrap items-center gap-3">
-                  <div className="flex items-center gap-2 text-xs">
-                    <span className="font-semibold text-slate-600">
+                <div className="w-full sm:w-auto flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3">
+                  <div className="flex items-center justify-between sm:justify-start gap-2 text-xs">
+                    <span className="font-semibold text-slate-600 shrink-0">
                       {isPaymentOnly ? 'Payment Date & Time:' : 'Return Date & Time:'}
                     </span>
                     <input
                       type="datetime-local"
                       value={returnedAtInput}
                       onChange={(e) => setReturnedAtInput(e.target.value)}
-                      className="px-2.5 py-1 text-xs font-medium border border-slate-300 bg-white rounded-lg focus:ring-2 focus:ring-amber-500 outline-none"
+                      className="flex-1 sm:flex-initial min-w-0 px-2.5 py-1.5 sm:py-1 text-base sm:text-xs font-medium border border-slate-300 bg-white rounded-lg focus:ring-2 focus:ring-amber-500 outline-none"
                     />
                   </div>
                   {!isPaymentOnly && (
@@ -1032,6 +1032,7 @@ export function UpdateBillModal({
                       </div>
                       <input
                         type="number"
+                        inputMode="decimal"
                         min="0"
                         max={maxPayable}
                         step="0.01"
@@ -1041,7 +1042,7 @@ export function UpdateBillModal({
                           setHasEditedAmount(true);
                           setAmountCollectedInput(e.target.value);
                         }}
-                        className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-xl text-sm font-bold text-slate-900 focus:ring-2 focus:ring-amber-500 outline-none"
+                        className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-xl text-base sm:text-sm font-bold text-slate-900 focus:ring-2 focus:ring-amber-500 outline-none"
                       />
                     </div>
 
@@ -1054,7 +1055,7 @@ export function UpdateBillModal({
                         value={paymentNote}
                         onChange={(e) => setPaymentNote(e.target.value)}
                         placeholder="Optional (e.g., Paid later promise)"
-                        className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-amber-500 outline-none"
+                        className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-xl text-base sm:text-sm focus:ring-2 focus:ring-amber-500 outline-none"
                       />
                     </div>
                   </div>
@@ -1065,18 +1066,18 @@ export function UpdateBillModal({
                     Resulting Status: {projectedStatusLabel.text}
                   </div>
 
-                  <div className="flex justify-end gap-2">
+                  <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
                     <button
                       type="button"
                       onClick={onClose}
-                      className="px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      className="w-full sm:w-auto px-4 py-3 sm:py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                     >
                       Cancel
                     </button>
                     <button
                       type="submit"
                       disabled={submitting}
-                      className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold shadow-sm disabled:opacity-50 cursor-pointer"
+                      className="w-full sm:w-auto px-5 py-3 sm:py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold shadow-sm disabled:opacity-50 cursor-pointer"
                     >
                       {submitting
                         ? 'Saving...'
@@ -1099,7 +1100,7 @@ export function UpdateBillModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="px-5 py-2 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 cursor-pointer"
+                className="w-full sm:w-auto px-5 py-3 sm:py-2 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 cursor-pointer"
               >
                 Done
               </button>

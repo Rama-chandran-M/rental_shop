@@ -1,48 +1,19 @@
 import {
   ConflictException,
   Injectable,
-  Logger,
   NotFoundException,
-  OnModuleInit,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { CreateToolDto } from './dto/create-tool.dto';
 import { UpdateToolDto } from './dto/update-tool.dto';
 import { Tool, ToolDocument } from './schemas/tool.schema';
-import { DEFAULT_TOOLS } from './seed/default-tools';
 
 @Injectable()
-export class ToolsService implements OnModuleInit {
-  private readonly logger = new Logger(ToolsService.name);
-
+export class ToolsService {
   constructor(
     @InjectModel(Tool.name) private readonly toolModel: Model<ToolDocument>,
-    private readonly configService: ConfigService,
   ) {}
-
-  async onModuleInit(): Promise<void> {
-    const shouldSeed = this.configService.get<boolean>('seedDefaultTools');
-    if (shouldSeed) {
-      await this.seedDefaultToolsIfEmpty();
-    }
-  }
-
-  async seedDefaultToolsIfEmpty(): Promise<{ seeded: number }> {
-    const count = await this.toolModel.countDocuments().exec();
-    if (count > 0) {
-      return { seeded: 0 };
-    }
-    const inserted = await this.toolModel.insertMany(
-      DEFAULT_TOOLS.map((tool) => ({
-        ...tool,
-        isActive: true,
-      })),
-    );
-    this.logger.log(`Seeded ${inserted.length} default mechanical tools.`);
-    return { seeded: inserted.length };
-  }
 
   async create(dto: CreateToolDto): Promise<ToolDocument> {
     const trimmedName = dto.name.trim();

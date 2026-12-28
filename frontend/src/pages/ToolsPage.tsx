@@ -62,16 +62,6 @@ export function ToolsPage({ config }: ToolsPageProps) {
     }
   };
 
-  const handleSeedDefaults = async () => {
-    setError('');
-    try {
-      await api.seedTools();
-      await loadTools(search);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load sample tools');
-    }
-  };
-
   const cur = config.currencySymbol;
 
   return (
@@ -125,15 +115,6 @@ export function ToolsPage({ config }: ToolsPageProps) {
             <p className="text-sm font-medium text-slate-700">
               No tools found.
             </p>
-            {!search && (
-              <button
-                type="button"
-                onClick={handleSeedDefaults}
-                className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer"
-              >
-                Load 20 Default Mechanical Tools
-              </button>
-            )}
           </div>
         ) : (
           <>
@@ -275,7 +256,7 @@ function EditToolInlineModal({
   const [category, setCategory] = useState(tool.category);
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-end sm:items-center justify-center p-0 sm:p-4">
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -285,7 +266,7 @@ function EditToolInlineModal({
             category: category.trim() || 'General',
           });
         }}
-        className="bg-white rounded-2xl shadow-xl max-w-md w-full p-5 space-y-4 border border-slate-200"
+        className="bg-white rounded-t-2xl sm:rounded-2xl shadow-xl max-w-md w-full p-4 sm:p-5 space-y-4 border border-slate-200"
       >
         <h3 className="text-base font-bold text-slate-900">
           Edit Tool — {tool.name}
@@ -299,7 +280,7 @@ function EditToolInlineModal({
             required
             value={name}
             onChange={(e) => setName(e.target.value)}
-            className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+            className="w-full px-3 py-2.5 sm:py-2 border border-slate-300 rounded-xl sm:rounded-lg text-base sm:text-sm"
           />
         </div>
         <div className="grid grid-cols-2 gap-3">
@@ -309,12 +290,13 @@ function EditToolInlineModal({
             </label>
             <input
               type="number"
+              inputMode="decimal"
               required
               min="0"
               step="0.01"
               value={dailyRate}
               onChange={(e) => setDailyRate(e.target.value)}
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+              className="w-full px-3 py-2.5 sm:py-2 border border-slate-300 rounded-xl sm:rounded-lg text-base sm:text-sm"
             />
           </div>
           <div>
@@ -325,21 +307,21 @@ function EditToolInlineModal({
               type="text"
               value={category}
               onChange={(e) => setCategory(e.target.value)}
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+              className="w-full px-3 py-2.5 sm:py-2 border border-slate-300 rounded-xl sm:rounded-lg text-base sm:text-sm"
             />
           </div>
         </div>
-        <div className="flex justify-end gap-2 pt-2">
+        <div className="grid grid-cols-2 sm:flex sm:justify-end gap-2 pt-2">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 rounded-lg border border-slate-300 text-sm cursor-pointer"
+            className="px-4 py-3 sm:py-2 rounded-xl sm:rounded-lg border border-slate-300 text-sm cursor-pointer"
           >
             Cancel
           </button>
           <button
             type="submit"
-            className="px-4 py-2 rounded-lg bg-amber-500 text-slate-950 font-bold text-sm cursor-pointer"
+            className="px-4 py-3 sm:py-2 rounded-xl sm:rounded-lg bg-amber-500 text-slate-950 font-bold text-sm cursor-pointer"
           >
             Save Changes
           </button>

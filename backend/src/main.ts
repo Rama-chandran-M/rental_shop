@@ -12,8 +12,9 @@ async function bootstrap() {
   const port = configService.get<number>('port') || 4000;
 
   app.setGlobalPrefix(apiPrefix);
+  const allowedOrigins = corsOrigin.split(',').map((o) => o.trim());
   app.enableCors({
-    origin: corsOrigin.split(',').map((o) => o.trim()),
+    origin: allowedOrigins.includes('*') ? true : allowedOrigins,
     credentials: true,
   });
 
@@ -25,7 +26,7 @@ async function bootstrap() {
     }),
   );
 
-  await app.listen(port);
+  await app.listen(port, '0.0.0.0');
   console.log(`Tool Rental API listening on http://localhost:${port}/${apiPrefix}`);
 }
 bootstrap();

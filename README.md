@@ -31,8 +31,8 @@ proj2/
 - **New Rental Bill (`OPEN`)**:
   - Captures Customer Name, Address, Mobile Number (10 digits only), ID Card Type (`Aadhaar`, `Driving License`, `Voter ID`), optional ID Number, Tool Name(s), Quantity (default `1`), modifiable Date & Time (defaulting to current date & time), and auto-generated/editable Bill No.
   - Snapshots tool daily rates on the bill.
-- **20 Preloaded Dummy Tools**:
-  - Automatically seeds 20 mechanical tools on startup when `SEED_DEFAULT_TOOLS=true` in `backend/.env` and the `tools` collection is empty.
+- **Automatic Collection Initialization**:
+  - On backend startup, missing MongoDB collections (`tools`, `bills`, `counters`) and indexes are created automatically with zero default/dummy data.
 - **Rental Day & Grace-Hour Billing Rule**:
   - Configurable via `.env` (`BASE_DAY_HOURS=24`, `GRACE_HOURS=2`, `MIN_RENTAL_DAYS=1`).
   - Default rule: 1 to 26 hours (`24+2`) = **1 day**, >26 to 50 hours (`48+2`) = **2 days**, >50 to 74 hours = **3 days**, etc.

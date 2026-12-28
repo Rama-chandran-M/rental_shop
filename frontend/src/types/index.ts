@@ -16,6 +16,17 @@ export interface PublicConfig {
   rental: RentalRules;
 }
 
+export interface AuthUser {
+  id: string;
+  fullName: string;
+  username: string;
+}
+
+export interface AuthResponse {
+  accessToken: string;
+  user: AuthUser;
+}
+
 export interface Tool {
   _id: string;
   name: string;

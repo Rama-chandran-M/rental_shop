@@ -1,17 +1,19 @@
 import { useEffect, useState } from 'react';
-import { DevDataControls } from './components/DevDataControls';
 import { Layout, NavTab } from './components/Layout';
 import { UpdateBillModal } from './components/UpdateBillModal';
 import { env } from './config/env';
+import { AuthPage } from './pages/AuthPage';
 import { BillsPage } from './pages/BillsPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { GuidePage } from './pages/GuidePage';
 import { NewBillPage } from './pages/NewBillPage';
 import { ToolsPage } from './pages/ToolsPage';
-import { api } from './services/api';
-import { Bill, PublicConfig } from './types';
+import { api, authStorage } from './services/api';
+import { AuthUser, Bill, PublicConfig } from './types';
 
 export default function App() {
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [selectedBill, setSelectedBill] = useState<Bill | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
@@ -23,6 +25,11 @@ export default function App() {
   });
 
   useEffect(() => {
+    authStorage.setUnauthorizedHandler(() => {
+      setUser(null);
+      setSelectedBill(null);
+    });
+
     api
       .getConfig()
       .then((serverCfg) => {
@@ -31,7 +38,37 @@ export default function App() {
       .catch(() => {
         // Fallback to .env values if backend is unreachable on initial mount
       });
+
+    const token = authStorage.getToken();
+    if (!token) {
+      setAuthChecking(false);
+      return;
+    }
+
+    api
+      .getMe()
+      .then((me) => {
+        setUser(me);
+      })
+      .catch(() => {
+        authStorage.clearToken();
+        setUser(null);
+      })
+      .finally(() => {
+        setAuthChecking(false);
+      });
+
+    return () => {
+      authStorage.setUnauthorizedHandler(null);
+    };
   }, []);
+
+  const handleLogout = () => {
+    authStorage.clearToken();
+    setUser(null);
+    setSelectedBill(null);
+    setActiveTab('dashboard');
+  };
 
   const handleOpenUpdateBill = async (bill: Bill) => {
     try {
@@ -42,14 +79,34 @@ export default function App() {
     }
   };
 
+  if (authChecking) {
+    return (
+      <div className="min-h-screen bg-slate-900 flex items-center justify-center text-slate-300 text-sm">
+        Checking session...
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <AuthPage
+        config={config}
+        onAuthenticated={(authenticatedUser) => {
+          setUser(authenticatedUser);
+          setActiveTab('dashboard');
+          setRefreshToken((n) => n + 1);
+        }}
+      />
+    );
+  }
+
   return (
     <Layout
       activeTab={activeTab}
       onTabChange={setActiveTab}
       config={config}
-      footerExtra={
-        <DevDataControls onChanged={() => setRefreshToken((n) => n + 1)} />
-      }
+      user={user}
+      onLogout={handleLogout}
     >
       {activeTab === 'dashboard' && (
         <DashboardPage

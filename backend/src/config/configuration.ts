@@ -6,7 +6,10 @@ export interface AppConfig {
   shopName: string;
   currencySymbol: string;
   billPrefix: string;
-  seedDefaultTools: boolean;
+  jwt: {
+    secret: string;
+    expiresIn: string;
+  };
   rental: {
     baseDayHours: number;
     graceHours: number;
@@ -32,7 +35,10 @@ export default (): AppConfig => ({
   shopName: process.env.SHOP_NAME?.trim() || 'Mechanical Tool Rentals',
   currencySymbol: process.env.CURRENCY_SYMBOL?.trim() || '₹',
   billPrefix: process.env.BILL_PREFIX?.trim() || 'BILL',
-  seedDefaultTools: (process.env.SEED_DEFAULT_TOOLS ?? 'true').toLowerCase() === 'true',
+  jwt: {
+    secret: process.env.JWT_SECRET?.trim() || 'change_this_secret',
+    expiresIn: process.env.JWT_EXPIRES_IN?.trim() || '7d',
+  },
   rental: {
     baseDayHours: parsePositiveInt(process.env.BASE_DAY_HOURS, 24),
     graceHours: parseNonNegativeInt(process.env.GRACE_HOURS, 2),

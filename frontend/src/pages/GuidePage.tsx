@@ -158,7 +158,7 @@ export function GuidePage({ config }: GuidePageProps) {
         </div>
 
         {/* Live Calculator */}
-        <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 shadow-xs p-6 space-y-4">
+        <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-6 space-y-4">
           <div className="flex items-center gap-2 text-slate-900">
             <Calculator className="w-5 h-5 text-amber-500" />
             <h3 className="text-base font-bold uppercase tracking-wide">
@@ -176,11 +176,12 @@ export function GuidePage({ config }: GuidePageProps) {
               </label>
               <input
                 type="number"
+                inputMode="decimal"
                 min="0"
                 step="0.5"
                 value={simHours}
                 onChange={(e) => setSimHours(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-semibold focus:ring-2 focus:ring-amber-500 outline-none"
+                className="w-full px-3 py-2.5 sm:py-2 border border-slate-300 rounded-xl text-base sm:text-sm font-semibold focus:ring-2 focus:ring-amber-500 outline-none"
               />
             </div>
 
@@ -191,10 +192,11 @@ export function GuidePage({ config }: GuidePageProps) {
                 </label>
                 <input
                   type="number"
+                  inputMode="decimal"
                   min="0"
                   value={simRate}
                   onChange={(e) => setSimRate(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-semibold focus:ring-2 focus:ring-amber-500 outline-none"
+                  className="w-full px-3 py-2.5 sm:py-2 border border-slate-300 rounded-xl text-base sm:text-sm font-semibold focus:ring-2 focus:ring-amber-500 outline-none"
                 />
               </div>
               <div>
@@ -203,10 +205,11 @@ export function GuidePage({ config }: GuidePageProps) {
                 </label>
                 <input
                   type="number"
+                  inputMode="numeric"
                   min="1"
                   value={simQty}
                   onChange={(e) => setSimQty(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-semibold focus:ring-2 focus:ring-amber-500 outline-none"
+                  className="w-full px-3 py-2.5 sm:py-2 border border-slate-300 rounded-xl text-base sm:text-sm font-semibold focus:ring-2 focus:ring-amber-500 outline-none"
                 />
               </div>
             </div>

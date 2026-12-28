@@ -7,19 +7,17 @@ import {
   Patch,
   Post,
   Query,
+  UseGuards,
 } from '@nestjs/common';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ToolsService } from './tools.service';
 import { CreateToolDto } from './dto/create-tool.dto';
 import { UpdateToolDto } from './dto/update-tool.dto';
 
+@UseGuards(JwtAuthGuard)
 @Controller('tools')
 export class ToolsController {
   constructor(private readonly toolsService: ToolsService) {}
-
-  @Post('seed')
-  seedDefaults() {
-    return this.toolsService.seedDefaultToolsIfEmpty();
-  }
 
   @Post()
   create(@Body() dto: CreateToolDto) {

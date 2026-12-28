@@ -5,13 +5,16 @@ import {
   Param,
   Post,
   Query,
+  UseGuards,
 } from '@nestjs/common';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { BillsService } from './bills.service';
 import { AddPaymentDto } from './dto/add-payment.dto';
 import { CreateBillDto } from './dto/create-bill.dto';
 import { SearchBillsDto } from './dto/search-bills.dto';
 import { UpdateBillReturnDto } from './dto/update-bill.dto';
 
+@UseGuards(JwtAuthGuard)
 @Controller('bills')
 export class BillsController {
   constructor(private readonly billsService: BillsService) {}
