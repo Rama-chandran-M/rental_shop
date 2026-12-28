@@ -34,7 +34,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version-file: 'frontend/.nvmrc'
           cache: 'npm'
           cache-dependency-path: 'frontend/package-lock.json'
 
@@ -44,11 +44,19 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Accept Android SDK licenses
+      - name: Verify & prepare Android SDK
         run: |
-          SDK_MANAGER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -name sdkmanager -type f | head -n 1)
-          if [ -n "$SDK_MANAGER" ]; then
-            yes | "$SDK_MANAGER" --licenses > /dev/null 2>&1 || true
+          SDK_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDK_MANAGER=$(find "$SDK_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)
+          if [ -z "$SDK_MANAGER" ]; then
+            echo "Android sdkmanager not found under $SDK_HOME"
+            exit 1
+          fi
+          yes | "$SDK_MANAGER" --licenses > /dev/null 2>&1 || true
+          COMPILE_SDK=$(grep -E 'compileSdkVersion\s*=' frontend/android/variables.gradle | sed -E 's/[^0-9]//g')
+          if [ -n "$COMPILE_SDK" ] && [ ! -d "$SDK_HOME/platforms/android-$COMPILE_SDK" ]; then
+            echo "Installing Android SDK platform android-$COMPILE_SDK..."
+            "$SDK_MANAGER" "platforms;android-$COMPILE_SDK"
           fi
 
       - name: Setup Gradle
@@ -57,6 +65,10 @@ jobs:
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
+
+      - name: Run mobile environment preflight check
+        working-directory: frontend
+        run: npm run check:mobile
 
       - name: Build web bundle
         working-directory: frontend
