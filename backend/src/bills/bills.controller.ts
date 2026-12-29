@@ -1,8 +1,10 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
+  Patch,
   Post,
   Query,
   UseGuards,
@@ -13,6 +15,7 @@ import { AddPaymentDto } from './dto/add-payment.dto';
 import { CreateBillDto } from './dto/create-bill.dto';
 import { SearchBillsDto } from './dto/search-bills.dto';
 import { UpdateBillReturnDto } from './dto/update-bill.dto';
+import { UpdatePaymentDto } from './dto/update-payment.dto';
 
 @UseGuards(JwtAuthGuard)
 @Controller('bills')
@@ -57,5 +60,22 @@ export class BillsController {
   @Post(':id/payments')
   addPayment(@Param('id') id: string, @Body() dto: AddPaymentDto) {
     return this.billsService.addPayment(id, dto);
+  }
+
+  @Patch(':id/payments/:paymentId')
+  updatePayment(
+    @Param('id') id: string,
+    @Param('paymentId') paymentId: string,
+    @Body() dto: UpdatePaymentDto,
+  ) {
+    return this.billsService.updatePayment(id, paymentId, dto);
+  }
+
+  @Delete(':id/payments/:paymentId')
+  deletePayment(
+    @Param('id') id: string,
+    @Param('paymentId') paymentId: string,
+  ) {
+    return this.billsService.deletePayment(id, paymentId);
   }
 }

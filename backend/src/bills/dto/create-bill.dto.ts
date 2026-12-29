@@ -7,6 +7,7 @@ import {
   IsInt,
   IsMongoId,
   IsNotEmpty,
+  IsNumber,
   IsOptional,
   IsString,
   Matches,
@@ -14,6 +15,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { IdCardType } from '../../common/enums/id-card-type.enum';
+import { PaymentMethod } from '../../common/enums/payment-method.enum';
 
 export class CreateBillItemDto {
   @IsMongoId()
@@ -60,6 +62,15 @@ export class CreateBillDto {
   @ValidateNested({ each: true })
   @Type(() => CreateBillItemDto)
   items!: CreateBillItemDto[];
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  advanceAmount?: number;
+
+  @IsOptional()
+  @IsEnum(PaymentMethod)
+  advancePaymentMethod?: PaymentMethod;
 
   @IsOptional()
   @IsString()

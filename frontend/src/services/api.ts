@@ -118,10 +118,18 @@ export const api = {
     const qs = dateIso ? `?date=${encodeURIComponent(dateIso)}` : '';
     return request<{ nextBillNo: string }>(`/bills/next-bill-no${qs}`);
   },
-  getBills: (params?: { search?: string; status?: string; asOf?: string }) => {
+  getBills: (params?: {
+    search?: string;
+    status?: string;
+    createdFrom?: string;
+    createdTo?: string;
+    asOf?: string;
+  }) => {
     const qs = new URLSearchParams();
     if (params?.search) qs.set('search', params.search);
     if (params?.status && params.status !== 'ALL') qs.set('status', params.status);
+    if (params?.createdFrom) qs.set('createdFrom', params.createdFrom);
+    if (params?.createdTo) qs.set('createdTo', params.createdTo);
     if (params?.asOf) qs.set('asOf', params.asOf);
     const query = qs.toString();
     return request<Bill[]>(`/bills${query ? `?${query}` : ''}`);
@@ -139,6 +147,8 @@ export const api = {
     idCardNumber?: string;
     rentedAt: string;
     items: Array<{ toolId: string; quantity: number }>;
+    advanceAmount?: number;
+    advancePaymentMethod?: PaymentMethod;
     notes?: string;
   }) =>
     request<Bill>('/bills', {
@@ -171,5 +181,23 @@ export const api = {
     request<Bill>(`/bills/${id}/payments`, {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+  updatePayment: (
+    billId: string,
+    paymentId: string,
+    payload: {
+      amount?: number;
+      method?: PaymentMethod;
+      paidAt?: string;
+      note?: string;
+    },
+  ) =>
+    request<Bill>(`/bills/${billId}/payments/${paymentId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deletePayment: (billId: string, paymentId: string) =>
+    request<Bill>(`/bills/${billId}/payments/${paymentId}`, {
+      method: 'DELETE',
     }),
 };

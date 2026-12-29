@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { RefreshCw, Search, X } from 'lucide-react';
+import { Calendar, RefreshCw, Search, X } from 'lucide-react';
 import { BillStatusBadge } from '../components/StatusBadge';
 import { api } from '../services/api';
 import { Bill, BillStatus, PublicConfig } from '../types';
@@ -9,7 +9,10 @@ interface BillsPageProps {
   config: PublicConfig;
   onSelectBillForUpdate: (bill: Bill) => void;
   refreshToken: number;
+  lastUpdatedBill?: Bill | null;
 }
+
+type DateFilterType = 'ALL' | 'TODAY' | 'YESTERDAY' | 'CUSTOM';
 
 const statusTabs: Array<{ id: 'ALL' | BillStatus; label: string }> = [
   { id: 'ALL', label: 'All' },
@@ -18,25 +21,138 @@ const statusTabs: Array<{ id: 'ALL' | BillStatus; label: string }> = [
   { id: 'CLOSED', label: 'Closed' },
 ];
 
+const dateTabs: Array<{ id: DateFilterType; label: string }> = [
+  { id: 'ALL', label: 'All Dates' },
+  { id: 'TODAY', label: 'Today' },
+  { id: 'YESTERDAY', label: 'Yesterday' },
+  { id: 'CUSTOM', label: 'Select Date' },
+];
+
+function toDateInputValue(date: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(
+    date.getDate(),
+  )}`;
+}
+
+function getLocalDayRange(
+  mode: DateFilterType,
+  customDateStr: string,
+): { createdFrom?: string; createdTo?: string } {
+  if (mode === 'ALL') return {};
+
+  let target: Date;
+  if (mode === 'TODAY') {
+    target = new Date();
+  } else if (mode === 'YESTERDAY') {
+    target = new Date();
+    target.setDate(target.getDate() - 1);
+  } else {
+    if (!customDateStr) return {};
+    const [y, m, d] = customDateStr.split('-').map(Number);
+    if (!y || !m || !d) return {};
+    target = new Date(y, m - 1, d);
+  }
+
+  const start = new Date(
+    target.getFullYear(),
+    target.getMonth(),
+    target.getDate(),
+    0,
+    0,
+    0,
+    0,
+  );
+  const end = new Date(
+    target.getFullYear(),
+    target.getMonth(),
+    target.getDate(),
+    23,
+    59,
+    59,
+    999,
+  );
+
+  return {
+    createdFrom: start.toISOString(),
+    createdTo: end.toISOString(),
+  };
+}
+
 export function BillsPage({
   config,
   onSelectBillForUpdate,
   refreshToken,
+  lastUpdatedBill,
 }: BillsPageProps) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | BillStatus>('ALL');
+  const [dateFilter, setDateFilter] = useState<DateFilterType>('ALL');
+  const [customDate, setCustomDate] = useState(() => toDateInputValue(new Date()));
   const [bills, setBills] = useState<Bill[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const fetchBills = async (q: string, st: 'ALL' | BillStatus) => {
+  useEffect(() => {
+    if (!lastUpdatedBill) return;
+    setBills((prev) =>
+      prev.map((b) => (b._id === lastUpdatedBill._id ? lastUpdatedBill : b)),
+    );
+  }, [lastUpdatedBill]);
+
+  const fetchBills = async (
+    q: string,
+    st: 'ALL' | BillStatus,
+    df: DateFilterType,
+    cd: string,
+  ) => {
     setLoading(true);
     setError('');
+    const range = getLocalDayRange(df, cd);
     try {
-      const res = await api.getBills({ search: q.trim(), status: st });
+      const res = await api.getBills({
+        search: q.trim(),
+        status: st,
+        ...range,
+      });
       setBills(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load bills');
+      const msg = err instanceof Error ? err.message : 'Failed to load bills';
+      // Fallback if backend has not yet deployed createdFrom/createdTo support
+      if (
+        (range.createdFrom || range.createdTo) &&
+        msg.includes('createdFrom should not exist')
+      ) {
+        try {
+          const allRes = await api.getBills({
+            search: q.trim(),
+            status: st,
+          });
+          const fromTs = range.createdFrom
+            ? new Date(range.createdFrom).getTime()
+            : -Infinity;
+          const toTs = range.createdTo
+            ? new Date(range.createdTo).getTime()
+            : Infinity;
+          setBills(
+            allRes.filter((b) => {
+              const ts = new Date(b.createdAt).getTime();
+              return ts >= fromTs && ts <= toTs;
+            }),
+          );
+          return;
+        } catch (fallbackErr) {
+          setBills([]);
+          setError(
+            fallbackErr instanceof Error
+              ? fallbackErr.message
+              : 'Failed to load bills',
+          );
+          return;
+        }
+      }
+      setBills([]);
+      setError(msg);
     } finally {
       setLoading(false);
     }
@@ -44,10 +160,10 @@ export function BillsPage({
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      fetchBills(search, statusFilter);
+      fetchBills(search, statusFilter, dateFilter, customDate);
     }, 200);
     return () => clearTimeout(timer);
-  }, [search, statusFilter, refreshToken]);
+  }, [search, statusFilter, dateFilter, customDate, refreshToken]);
 
   const cur = config.currencySymbol;
 
@@ -66,7 +182,7 @@ export function BillsPage({
 
         <button
           type="button"
-          onClick={() => fetchBills(search, statusFilter)}
+          onClick={() => fetchBills(search, statusFilter, dateFilter, customDate)}
           className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 rounded-xl border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
         >
           <RefreshCw className="w-4 h-4" /> Refresh Live Rent
@@ -74,43 +190,77 @@ export function BillsPage({
       </div>
 
       {/* Search & Filter Bar */}
-      <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
-        <div className="relative flex-1">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search Bill No, Name, or Mobile..."
-            className="w-full pl-10 pr-9 py-2.5 border border-slate-300 rounded-xl text-base sm:text-sm focus:ring-2 focus:ring-amber-500 outline-none"
-          />
-          {search && (
-            <button
-              type="button"
-              onClick={() => setSearch('')}
-              aria-label="Clear search"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
+      <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-xs space-y-3">
+        <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search Bill No, Name, or Mobile..."
+              className="w-full pl-10 pr-9 py-2.5 border border-slate-300 rounded-xl text-base sm:text-sm focus:ring-2 focus:ring-amber-500 outline-none"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                aria-label="Clear search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-4 md:flex gap-1.5">
+            {statusTabs.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setStatusFilter(tab.id)}
+                className={`px-2.5 sm:px-3.5 py-2 rounded-xl text-xs font-semibold transition cursor-pointer text-center ${
+                  statusFilter === tab.id
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
         </div>
 
-        <div className="grid grid-cols-4 md:flex gap-1.5">
-          {statusTabs.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setStatusFilter(tab.id)}
-              className={`px-2.5 sm:px-3.5 py-2 rounded-xl text-xs font-semibold transition cursor-pointer text-center ${
-                statusFilter === tab.id
-                  ? 'bg-slate-900 text-white'
-                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
+        {/* Created Date Filter Row */}
+        <div className="pt-2.5 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="grid grid-cols-4 sm:flex gap-1.5">
+            {dateTabs.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setDateFilter(tab.id)}
+                className={`px-2 sm:px-3 py-2 rounded-xl text-xs font-semibold transition cursor-pointer text-center ${
+                  dateFilter === tab.id
+                    ? 'bg-amber-500 text-slate-950 font-bold'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          {dateFilter === 'CUSTOM' && (
+            <div className="flex items-center gap-2">
+              <Calendar className="w-4 h-4 text-slate-400 shrink-0" />
+              <input
+                type="date"
+                value={customDate}
+                onChange={(e) => setCustomDate(e.target.value)}
+                className="w-full sm:w-auto px-3 py-2 border border-slate-300 rounded-xl text-base sm:text-xs font-medium bg-white focus:ring-2 focus:ring-amber-500 outline-none"
+              />
+            </div>
+          )}
         </div>
       </div>
 

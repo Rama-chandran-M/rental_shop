@@ -18,6 +18,7 @@ interface DashboardPageProps {
   onNavigate: (tab: NavTab) => void;
   onSelectBillForUpdate: (bill: Bill) => void;
   refreshToken: number;
+  lastUpdatedBill?: Bill | null;
 }
 
 export function DashboardPage({
@@ -25,11 +26,25 @@ export function DashboardPage({
   onNavigate,
   onSelectBillForUpdate,
   refreshToken,
+  lastUpdatedBill,
 }: DashboardPageProps) {
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [activeBills, setActiveBills] = useState<Bill[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!lastUpdatedBill) return;
+    setActiveBills((prev) => {
+      if (lastUpdatedBill.status === 'CLOSED') {
+        return prev.filter((b) => b._id !== lastUpdatedBill._id);
+      }
+      const exists = prev.some((b) => b._id === lastUpdatedBill._id);
+      return exists
+        ? prev.map((b) => (b._id === lastUpdatedBill._id ? lastUpdatedBill : b))
+        : [lastUpdatedBill, ...prev];
+    });
+  }, [lastUpdatedBill]);
 
   useEffect(() => {
     let cancelled = false;

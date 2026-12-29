@@ -16,6 +16,7 @@ export default function App() {
   const [authChecking, setAuthChecking] = useState(true);
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [selectedBill, setSelectedBill] = useState<Bill | null>(null);
+  const [lastUpdatedBill, setLastUpdatedBill] = useState<Bill | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
   const [config, setConfig] = useState<PublicConfig>({
     shopName: env.shopName,
@@ -114,6 +115,7 @@ export default function App() {
           onNavigate={setActiveTab}
           onSelectBillForUpdate={handleOpenUpdateBill}
           refreshToken={refreshToken}
+          lastUpdatedBill={lastUpdatedBill}
         />
       )}
 
@@ -132,6 +134,7 @@ export default function App() {
           config={config}
           onSelectBillForUpdate={handleOpenUpdateBill}
           refreshToken={refreshToken}
+          lastUpdatedBill={lastUpdatedBill}
         />
       )}
 
@@ -144,8 +147,14 @@ export default function App() {
           bill={selectedBill}
           config={config}
           onClose={() => setSelectedBill(null)}
-          onUpdated={() => {
+          onUpdated={(updatedBill) => {
+            setLastUpdatedBill(updatedBill);
             setSelectedBill(null);
+            setRefreshToken((n) => n + 1);
+          }}
+          onBillChanged={(updatedBill) => {
+            setLastUpdatedBill(updatedBill);
+            setSelectedBill(updatedBill);
             setRefreshToken((n) => n + 1);
           }}
         />

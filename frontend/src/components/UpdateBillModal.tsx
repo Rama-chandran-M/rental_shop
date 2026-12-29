@@ -2,11 +2,13 @@ import { FormEvent, useEffect, useMemo, useState } from 'react';
 import {
   Banknote,
   CheckCircle2,
+  Pencil,
   Smartphone,
+  Trash2,
   X,
 } from 'lucide-react';
 import { api } from '../services/api';
-import { Bill, PaymentMethod, PublicConfig } from '../types';
+import { Bill, PaymentMethod, PaymentRecord, PublicConfig } from '../types';
 import {
   formatCurrency,
   formatDateTime,
@@ -24,6 +26,7 @@ interface UpdateBillModalProps {
   config: PublicConfig;
   onClose: () => void;
   onUpdated: (updatedBill: Bill) => void;
+  onBillChanged?: (updatedBill: Bill) => void;
 }
 
 export function UpdateBillModal({
@@ -31,6 +34,7 @@ export function UpdateBillModal({
   config,
   onClose,
   onUpdated,
+  onBillChanged,
 }: UpdateBillModalProps) {
   const [returnedAtInput, setReturnedAtInput] = useState<string>(() =>
     toDateTimeLocalValue(new Date()),
@@ -57,6 +61,85 @@ export function UpdateBillModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
+  // Inline payment editing state
+  const [editingPaymentId, setEditingPaymentId] = useState<string | null>(null);
+  const [editPayAmount, setEditPayAmount] = useState('');
+  const [editPayMethod, setEditPayMethod] = useState<PaymentMethod>('CASH');
+  const [editPayDate, setEditPayDate] = useState('');
+  const [editPayNote, setEditPayNote] = useState('');
+  const [savingPaymentEdit, setSavingPaymentEdit] = useState(false);
+
+  useEffect(() => {
+    if (bill.status === 'PARTIAL') {
+      setShowSettlementPanel(true);
+      setSettlementMode('payment_only');
+    }
+  }, [bill.status]);
+
+  const startEditPayment = (p: PaymentRecord) => {
+    setError('');
+    setEditingPaymentId(p._id);
+    setEditPayAmount(String(p.amount));
+    setEditPayMethod(p.method);
+    setEditPayDate(toDateTimeLocalValue(new Date(p.paidAt)));
+    setEditPayNote(p.note || '');
+  };
+
+  const handleSavePaymentEdit = async (paymentId: string) => {
+    setError('');
+    const amt = Number(editPayAmount);
+    if (Number.isNaN(amt) || amt <= 0) {
+      setError('Payment amount must be greater than 0.');
+      return;
+    }
+    const parsedDate = new Date(editPayDate);
+    if (Number.isNaN(parsedDate.getTime())) {
+      setError('Please enter a valid payment date and time.');
+      return;
+    }
+
+    setSavingPaymentEdit(true);
+    try {
+      const updated = await api.updatePayment(bill._id, paymentId, {
+        amount: amt,
+        method: editPayMethod,
+        paidAt: parsedDate.toISOString(),
+        note: editPayNote.trim(),
+      });
+      setEditingPaymentId(null);
+      setHasEditedAmount(false);
+      if (onBillChanged) {
+        onBillChanged(updated);
+      } else {
+        onUpdated(updated);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update payment');
+    } finally {
+      setSavingPaymentEdit(false);
+    }
+  };
+
+  const handleDeletePayment = async (paymentId: string) => {
+    if (!window.confirm('Delete this payment record?')) return;
+    setError('');
+    setSavingPaymentEdit(true);
+    try {
+      const updated = await api.deletePayment(bill._id, paymentId);
+      setEditingPaymentId(null);
+      setHasEditedAmount(false);
+      if (onBillChanged) {
+        onBillChanged(updated);
+      } else {
+        onUpdated(updated);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete payment');
+    } finally {
+      setSavingPaymentEdit(false);
+    }
+  };
+
   const rentedAtDate = useMemo(() => new Date(bill.rentedAt), [bill.rentedAt]);
   const returnDate = useMemo(() => {
     const d = new Date(returnedAtInput);
@@ -71,15 +154,16 @@ export function UpdateBillModal({
   }, [rentedAtDate, returnDate, isReturnBeforeRent, config.rental]);
 
   const isPaymentOnly = settlementMode === 'payment_only';
+  const isCollectingReturn = showSettlementPanel && !isPaymentOnly;
 
   const itemCalculations = useMemo(() => {
     return bill.items.map((item) => {
-      const qtyToReturn = isPaymentOnly
-        ? 0
-        : Math.min(
+      const qtyToReturn = isCollectingReturn
+        ? Math.min(
             item.remainingQuantity,
             Math.max(0, returnQuantities[item._id] ?? 0),
-          );
+          )
+        : 0;
       const returningAmount = calculateLineAmount(
         duration.billedDays,
         qtyToReturn,
@@ -99,7 +183,7 @@ export function UpdateBillModal({
         stillOutAmount,
       };
     });
-  }, [bill.items, returnQuantities, duration.billedDays, isPaymentOnly]);
+  }, [bill.items, returnQuantities, duration.billedDays, isCollectingReturn]);
 
   const currentReturnSubtotal = useMemo(
     () =>
@@ -390,53 +474,6 @@ export function UpdateBillModal({
               <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wide">
                 Products Under This Bill
               </h3>
-
-              {hasUnreturnedItems && (
-                <div className="w-full sm:w-auto flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3">
-                  <div className="flex items-center justify-between sm:justify-start gap-2 text-xs">
-                    <span className="font-semibold text-slate-600 shrink-0">
-                      {isPaymentOnly ? 'Payment Date & Time:' : 'Return Date & Time:'}
-                    </span>
-                    <input
-                      type="datetime-local"
-                      value={returnedAtInput}
-                      onChange={(e) => setReturnedAtInput(e.target.value)}
-                      className="flex-1 sm:flex-initial min-w-0 px-2.5 py-1.5 sm:py-1 text-base sm:text-xs font-medium border border-slate-300 bg-white rounded-lg focus:ring-2 focus:ring-amber-500 outline-none"
-                    />
-                  </div>
-                  {!isPaymentOnly && (
-                    <div className="flex items-center gap-2 text-xs">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const all: Record<string, number> = {};
-                          bill.items.forEach((i) => {
-                            all[i._id] = i.remainingQuantity;
-                          });
-                          setReturnQuantities(all);
-                        }}
-                        className="text-amber-700 hover:underline font-medium cursor-pointer"
-                      >
-                        Select All
-                      </button>
-                      <span className="text-slate-300">|</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const none: Record<string, number> = {};
-                          bill.items.forEach((i) => {
-                            none[i._id] = 0;
-                          });
-                          setReturnQuantities(none);
-                        }}
-                        className="text-slate-600 hover:underline font-medium cursor-pointer"
-                      >
-                        Clear
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
             </div>
 
             {/* Mobile Cards View */}
@@ -540,64 +577,8 @@ export function UpdateBillModal({
 
                       <div className="text-[11px] text-slate-600 space-y-0.5">
                         <div>Taken: {formatDateTime(bill.rentedAt)}</div>
-                        <div>
-                          Return:{' '}
-                          {qtyToReturn > 0
-                            ? formatDateTime(returnDate)
-                            : 'Not returned yet'}
-                        </div>
+                        <div>Return: Not returned yet</div>
                       </div>
-
-                      {hasUnreturnedItems && !isPaymentOnly && (
-                        <div className="flex items-center justify-between bg-white px-3 py-2 rounded-lg border border-amber-200">
-                          <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-                            <input
-                              type="checkbox"
-                              checked={qtyToReturn > 0}
-                              onChange={(e) =>
-                                handleQtyChange(
-                                  item._id,
-                                  e.target.checked ? item.remainingQuantity : 0,
-                                  item.remainingQuantity,
-                                )
-                              }
-                              className="w-4 h-4 accent-amber-500"
-                            />
-                            Return Qty
-                          </label>
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleQtyChange(
-                                  item._id,
-                                  qtyToReturn - 1,
-                                  item.remainingQuantity,
-                                )
-                              }
-                              className="w-7 h-7 rounded border border-slate-300 bg-slate-50 font-bold text-sm"
-                            >
-                              −
-                            </button>
-                            <span className="w-8 text-center text-xs font-bold">
-                              {qtyToReturn}/{item.remainingQuantity}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleQtyChange(
-                                  item._id,
-                                  qtyToReturn + 1,
-                                  item.remainingQuantity,
-                                )
-                              }
-                              className="w-7 h-7 rounded border border-slate-300 bg-slate-50 font-bold text-sm"
-                            >
-                              +
-                            </button>
-                          </div>
-                        </div>
-                      )}
 
                       <div className="grid grid-cols-3 gap-2 text-center bg-white rounded-lg p-2 border border-slate-200">
                         <div>
@@ -644,9 +625,6 @@ export function UpdateBillModal({
                     <th className="px-3 py-2.5">Taken Date & Time</th>
                     <th className="px-3 py-2.5">Returned Date & Time</th>
                     <th className="px-3 py-2.5 text-center">Total Days</th>
-                    {hasUnreturnedItems && (
-                      <th className="px-3 py-2.5 text-center">Return Qty</th>
-                    )}
                     <th className="px-4 py-2.5 text-right">Amount</th>
                     <th className="px-4 py-2.5 text-right">Paid</th>
                     <th className="px-4 py-2.5 text-right">Balance Due</th>
@@ -682,11 +660,6 @@ export function UpdateBillModal({
                         <td className="px-3 py-3 text-center font-semibold text-slate-800 whitespace-nowrap">
                           {ev.daysCharged} {ev.daysCharged === 1 ? 'Day' : 'Days'}
                         </td>
-                        {hasUnreturnedItems && (
-                          <td className="px-3 py-3 text-center text-xs text-slate-400">
-                            Done
-                          </td>
-                        )}
                         <td className="px-4 py-3 text-right font-bold text-slate-900 whitespace-nowrap">
                           {formatCurrency(ev.lineAmount, cur)}
                         </td>
@@ -733,59 +706,12 @@ export function UpdateBillModal({
                             {formatDateTime(bill.rentedAt)}
                           </td>
                           <td className="px-3 py-3 text-xs text-slate-700 whitespace-nowrap">
-                            {qtyToReturn > 0 ? (
-                              <span className="font-medium text-amber-900">
-                                {formatDateTime(returnDate)}
-                              </span>
-                            ) : (
-                              <span className="text-slate-400">Not returned yet</span>
-                            )}
+                            <span className="text-slate-400">Not returned yet</span>
                           </td>
                           <td className="px-3 py-3 text-center font-semibold text-amber-900 whitespace-nowrap">
                             {duration.billedDays}{' '}
                             {duration.billedDays === 1 ? 'Day' : 'Days'}
                           </td>
-                          {hasUnreturnedItems && (
-                            <td className="px-3 py-3">
-                              {isPaymentOnly ? (
-                                <div className="text-center text-xs text-slate-400">
-                                  No return
-                                </div>
-                              ) : (
-                                <div className="flex items-center justify-center gap-1.5">
-                                  <input
-                                    type="checkbox"
-                                    checked={qtyToReturn > 0}
-                                    onChange={(e) =>
-                                      handleQtyChange(
-                                        item._id,
-                                        e.target.checked ? item.remainingQuantity : 0,
-                                        item.remainingQuantity,
-                                      )
-                                    }
-                                    className="w-4 h-4 accent-amber-500 cursor-pointer"
-                                  />
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    max={item.remainingQuantity}
-                                    value={qtyToReturn}
-                                    onChange={(e) =>
-                                      handleQtyChange(
-                                        item._id,
-                                        Number(e.target.value),
-                                        item.remainingQuantity,
-                                      )
-                                    }
-                                    className="w-14 px-2 py-1 text-center border border-slate-300 bg-white rounded-md text-xs font-semibold"
-                                  />
-                                  <span className="text-xs text-slate-400">
-                                    /{item.remainingQuantity}
-                                  </span>
-                                </div>
-                              )}
-                            </td>
-                          )}
                           <td className="px-4 py-3 text-right font-bold text-slate-900 whitespace-nowrap">
                             {formatCurrency(displayAmount, cur)}
                           </td>
@@ -846,28 +772,148 @@ export function UpdateBillModal({
             {bill.payments.length === 0 ? (
               <p className="text-xs text-slate-500">No payments recorded yet.</p>
             ) : (
-              <div className="space-y-1.5 max-h-40 overflow-y-auto text-xs">
-                {bill.payments.map((p) => (
-                  <div
-                    key={p._id}
-                    className="flex flex-wrap justify-between items-center gap-2 bg-white px-3 py-2 rounded-lg border border-slate-200"
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-800">
-                        {p.method}
-                      </span>
-                      <span className="text-slate-600">
-                        {formatDateTime(p.paidAt)}
-                      </span>
-                      {p.note && (
-                        <span className="text-slate-400">— {p.note}</span>
-                      )}
+              <div className="space-y-2 max-h-64 overflow-y-auto text-xs">
+                {bill.payments.map((p) =>
+                  editingPaymentId === p._id ? (
+                    <div
+                      key={p._id}
+                      className="bg-white p-3 rounded-xl border-2 border-amber-300 space-y-2.5"
+                    >
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-600 uppercase mb-1">
+                            Mode
+                          </label>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setEditPayMethod('CASH')}
+                              className={`py-2 px-2 rounded-lg border text-xs font-bold cursor-pointer ${
+                                editPayMethod === 'CASH'
+                                  ? 'bg-slate-900 text-white border-slate-900'
+                                  : 'bg-white text-slate-700 border-slate-300'
+                              }`}
+                            >
+                              Cash
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditPayMethod('UPI')}
+                              className={`py-2 px-2 rounded-lg border text-xs font-bold cursor-pointer ${
+                                editPayMethod === 'UPI'
+                                  ? 'bg-slate-900 text-white border-slate-900'
+                                  : 'bg-white text-slate-700 border-slate-300'
+                              }`}
+                            >
+                              UPI
+                            </button>
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-600 uppercase mb-1">
+                            Amount ({cur})
+                          </label>
+                          <input
+                            type="number"
+                            inputMode="decimal"
+                            min="0.01"
+                            step="0.01"
+                            value={editPayAmount}
+                            onChange={(e) => setEditPayAmount(e.target.value)}
+                            className="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-base sm:text-xs font-bold"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-600 uppercase mb-1">
+                            Date &amp; Time
+                          </label>
+                          <input
+                            type="datetime-local"
+                            value={editPayDate}
+                            onChange={(e) => setEditPayDate(e.target.value)}
+                            className="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-base sm:text-xs"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] font-semibold text-slate-600 uppercase mb-1">
+                          Note
+                        </label>
+                        <input
+                          type="text"
+                          value={editPayNote}
+                          onChange={(e) => setEditPayNote(e.target.value)}
+                          placeholder="Payment note"
+                          className="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-base sm:text-xs"
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={savingPaymentEdit}
+                          onClick={() => handleDeletePayment(p._id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 font-semibold hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> Delete
+                        </button>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={savingPaymentEdit}
+                            onClick={() => setEditingPaymentId(null)}
+                            className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingPaymentEdit}
+                            onClick={() => handleSavePaymentEdit(p._id)}
+                            className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold disabled:opacity-50 cursor-pointer"
+                          >
+                            {savingPaymentEdit ? 'Saving...' : 'Save Payment'}
+                          </button>
+                        </div>
+                      </div>
                     </div>
-                    <span className="font-bold text-emerald-700 text-sm">
-                      {formatCurrency(p.amount, cur)}
-                    </span>
-                  </div>
-                ))}
+                  ) : (
+                    <div
+                      key={p._id}
+                      className="flex flex-wrap justify-between items-center gap-2 bg-white px-3 py-2 rounded-lg border border-slate-200"
+                    >
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span className="font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-800">
+                          {p.method}
+                        </span>
+                        <span className="text-slate-600">
+                          {formatDateTime(p.paidAt)}
+                        </span>
+                        {p.note && (
+                          <span className="text-slate-400 truncate">
+                            — {p.note}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="font-bold text-emerald-700 text-sm">
+                          {formatCurrency(p.amount, cur)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => startEditPayment(p)}
+                          title="Edit payment"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-300 text-slate-600 hover:bg-slate-100 hover:text-slate-900 font-semibold cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" /> Edit
+                        </button>
+                      </div>
+                    </div>
+                  ),
+                )}
               </div>
             )}
           </div>
@@ -878,9 +924,7 @@ export function UpdateBillModal({
               {!showSettlementPanel ? (
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <p className="text-sm text-slate-600">
-                    {totalRemainingAfterNow === 0
-                      ? 'All tools selected for return. Click Collect Return to collect payment, or Add Payment Only.'
-                      : `Returning ${totalReturningQtyNow} tool unit(s), or record a payment without returning tools.`}
+                    Choose an action to record a payment or collect returned tools.
                   </p>
                   <div className="w-full sm:w-auto grid grid-cols-2 sm:flex items-center gap-2">
                     <button
@@ -913,7 +957,7 @@ export function UpdateBillModal({
                     <h4 className="font-bold text-slate-900 text-sm uppercase tracking-wide">
                       {isPaymentOnly
                         ? 'Collect Payment Only (No Tool Return)'
-                        : 'Payment Collection & Bill Closure'}
+                        : 'Collect Return & Payment'}
                     </h4>
                     <div className="flex items-center gap-2">
                       {hasUnreturnedItems && (
@@ -930,7 +974,7 @@ export function UpdateBillModal({
                                 : 'text-slate-600 hover:text-slate-900'
                             }`}
                           >
-                            Return Tools & Pay
+                            Collect Return
                           </button>
                           <button
                             type="button"
@@ -961,6 +1005,164 @@ export function UpdateBillModal({
                         </button>
                       )}
                     </div>
+                  </div>
+
+                  {/* Date & Time + Return Quantities Selection inside Collect Return */}
+                  <div className="bg-white rounded-xl border border-slate-200 p-3.5 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="flex items-center justify-between sm:justify-start gap-2 text-xs">
+                        <span className="font-semibold text-slate-700 shrink-0">
+                          {isPaymentOnly ? 'Payment Date & Time:' : 'Return Date & Time:'}
+                        </span>
+                        <input
+                          type="datetime-local"
+                          value={returnedAtInput}
+                          onChange={(e) => setReturnedAtInput(e.target.value)}
+                          className="flex-1 sm:flex-initial min-w-0 px-2.5 py-1.5 sm:py-1 text-base sm:text-xs font-medium border border-slate-300 bg-white rounded-lg focus:ring-2 focus:ring-amber-500 outline-none"
+                        />
+                      </div>
+
+                      {!isPaymentOnly && hasUnreturnedItems && (
+                        <div className="flex items-center gap-2 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const all: Record<string, number> = {};
+                              bill.items.forEach((i) => {
+                                all[i._id] = i.remainingQuantity;
+                              });
+                              setReturnQuantities(all);
+                            }}
+                            className="text-amber-700 hover:underline font-semibold cursor-pointer"
+                          >
+                            Select All
+                          </button>
+                          <span className="text-slate-300">|</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const none: Record<string, number> = {};
+                              bill.items.forEach((i) => {
+                                none[i._id] = 0;
+                              });
+                              setReturnQuantities(none);
+                            }}
+                            className="text-slate-600 hover:underline font-semibold cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {!isPaymentOnly && hasUnreturnedItems && (
+                      <div className="space-y-2 pt-2 border-t border-slate-100">
+                        <p className="text-[11px] font-bold text-slate-500 uppercase">
+                          Select Tools &amp; Quantities Being Returned ({duration.billedDays}{' '}
+                          {duration.billedDays === 1 ? 'Day' : 'Days'})
+                        </p>
+                        {openItemsCalculations.map(
+                          ({ item, qtyToReturn, returningAmount }) => (
+                            <div
+                              key={item._id}
+                              className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-2.5 rounded-xl border ${
+                                qtyToReturn > 0
+                                  ? 'border-amber-300 bg-amber-50/50'
+                                  : 'border-slate-200 bg-slate-50/50'
+                              }`}
+                            >
+                              <label className="flex items-center gap-2.5 cursor-pointer min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={qtyToReturn > 0}
+                                  onChange={(e) =>
+                                    handleQtyChange(
+                                      item._id,
+                                      e.target.checked ? item.remainingQuantity : 0,
+                                      item.remainingQuantity,
+                                    )
+                                  }
+                                  className="w-4 h-4 accent-amber-500 shrink-0 cursor-pointer"
+                                />
+                                <div className="min-w-0">
+                                  <div className="text-sm font-bold text-slate-900 truncate">
+                                    {item.toolName}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500">
+                                    {formatCurrency(item.dailyRate, cur)}/day •{' '}
+                                    {item.remainingQuantity} out
+                                  </div>
+                                </div>
+                              </label>
+
+                              <div className="flex items-center justify-between sm:justify-end gap-3 pl-6 sm:pl-0">
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleQtyChange(
+                                        item._id,
+                                        qtyToReturn - 1,
+                                        item.remainingQuantity,
+                                      )
+                                    }
+                                    className="w-8 h-8 rounded-lg border border-slate-300 bg-white font-bold text-sm hover:bg-slate-100 cursor-pointer"
+                                  >
+                                    −
+                                  </button>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={item.remainingQuantity}
+                                    value={qtyToReturn}
+                                    onChange={(e) =>
+                                      handleQtyChange(
+                                        item._id,
+                                        Number(e.target.value),
+                                        item.remainingQuantity,
+                                      )
+                                    }
+                                    className="w-12 py-1.5 text-center border border-slate-300 bg-white rounded-lg text-sm font-bold"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleQtyChange(
+                                        item._id,
+                                        qtyToReturn + 1,
+                                        item.remainingQuantity,
+                                      )
+                                    }
+                                    className="w-8 h-8 rounded-lg border border-slate-300 bg-white font-bold text-sm hover:bg-slate-100 cursor-pointer"
+                                  >
+                                    +
+                                  </button>
+                                </div>
+
+                                <div className="text-right min-w-[76px]">
+                                  <div className="text-sm font-extrabold text-slate-900">
+                                    {formatCurrency(returningAmount, cur)}
+                                  </div>
+                                  <div className="text-[10px] text-slate-500">
+                                    {qtyToReturn} × {duration.billedDays}d
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          ),
+                        )}
+
+                        <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs">
+                          <span className="font-semibold text-slate-600">
+                            Selected Tools Rent ({totalReturningQtyNow} unit
+                            {totalReturningQtyNow === 1 ? '' : 's'}):
+                          </span>
+                          <span className="text-sm font-extrabold text-slate-900">
+                            {formatCurrency(currentReturnSubtotal, cur)}
+                          </span>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

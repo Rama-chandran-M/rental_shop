@@ -331,4 +331,130 @@ describe('Bills & Tools Rental Workflow (e2e)', () => {
     expect(finalPay.body.balanceDue).toBe(0);
     expect(finalPay.body.closedAt).toBeTruthy();
   });
+
+  it('supports advance payment on bill creation and editing/deleting recorded payments', async () => {
+    const toolRes = await request(app.getHttpServer())
+      .post('/api/tools')
+      .set('Authorization', `Bearer ${authToken}`)
+      .send({ name: 'Advance Test Welder', category: 'Welding', dailyRate: 500 })
+      .expect(201);
+
+    const rentedAt = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    const createRes = await request(app.getHttpServer())
+      .post('/api/bills')
+      .set('Authorization', `Bearer ${authToken}`)
+      .send({
+        customerName: 'Vikram S',
+        customerAddress: '10 Anna Nagar',
+        mobileNumber: '9123456789',
+        idCardType: IdCardType.VOTER_ID,
+        rentedAt: rentedAt.toISOString(),
+        items: [{ toolId: toolRes.body._id, quantity: 1 }],
+        advanceAmount: 300,
+        advancePaymentMethod: PaymentMethod.CASH,
+      })
+      .expect(201);
+
+    const bill = createRes.body;
+    expect(bill.status).toBe(BillStatus.OPEN);
+    expect(bill.paidAmount).toBe(300);
+    expect(bill.payments.length).toBe(1);
+    expect(bill.payments[0].note).toBe('Advance payment');
+    expect(bill.summary.estimatedTotalDue).toBe(200); // 500 (1 day) - 300 advance
+
+    // Return after 2 hours (1 day = 500), collect remaining 200 via UPI -> CLOSED
+    const returnRes = await request(app.getHttpServer())
+      .post(`/api/bills/${bill._id}/return`)
+      .set('Authorization', `Bearer ${authToken}`)
+      .send({
+        returnedAt: new Date().toISOString(),
+        returns: [{ itemId: bill.items[0]._id, quantity: 1 }],
+        amountCollected: 200,
+        paymentMethod: PaymentMethod.UPI,
+      })
+      .expect(201);
+
+    expect(returnRes.body.status).toBe(BillStatus.CLOSED);
+    expect(returnRes.body.paidAmount).toBe(500);
+    expect(returnRes.body.balanceDue).toBe(0);
+
+    // Edit the advance payment from 300 down to 150 -> CLOSED automatically reverts to PARTIAL with 150 due
+    const advancePaymentId = returnRes.body.payments[0]._id;
+    const editedDown = await request(app.getHttpServer())
+      .patch(`/api/bills/${bill._id}/payments/${advancePaymentId}`)
+      .set('Authorization', `Bearer ${authToken}`)
+      .send({ amount: 150, method: PaymentMethod.UPI, note: 'Corrected advance' })
+      .expect(200);
+
+    expect(editedDown.body.status).toBe(BillStatus.PARTIAL);
+    expect(editedDown.body.paidAmount).toBe(350);
+    expect(editedDown.body.balanceDue).toBe(150);
+    expect(editedDown.body.closedAt).toBeNull();
+    expect(editedDown.body.payments[0].method).toBe(PaymentMethod.UPI);
+
+    // Edit it back up to 300 -> PARTIAL transitions back to CLOSED
+    const editedUp = await request(app.getHttpServer())
+      .patch(`/api/bills/${bill._id}/payments/${advancePaymentId}`)
+      .set('Authorization', `Bearer ${authToken}`)
+      .send({ amount: 300 })
+      .expect(200);
+
+    expect(editedUp.body.status).toBe(BillStatus.CLOSED);
+    expect(editedUp.body.paidAmount).toBe(500);
+    expect(editedUp.body.balanceDue).toBe(0);
+
+    // Delete the second payment -> reverts to PARTIAL with 200 due
+    const secondPaymentId = editedUp.body.payments[1]._id;
+    const afterDelete = await request(app.getHttpServer())
+      .delete(`/api/bills/${bill._id}/payments/${secondPaymentId}`)
+      .set('Authorization', `Bearer ${authToken}`)
+      .expect(200);
+
+    expect(afterDelete.body.status).toBe(BillStatus.PARTIAL);
+    expect(afterDelete.body.paidAmount).toBe(300);
+    expect(afterDelete.body.balanceDue).toBe(200);
+
+    // Filter by createdFrom / createdTo: today includes created bills, yesterday excludes them
+    const now = new Date();
+    const todayStart = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+      0,
+      0,
+      0,
+      0,
+    );
+    const todayEnd = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+      23,
+      59,
+      59,
+      999,
+    );
+    const yesterdayStart = new Date(todayStart.getTime() - 24 * 60 * 60 * 1000);
+    const yesterdayEnd = new Date(todayStart.getTime() - 1);
+
+    const todayBills = await request(app.getHttpServer())
+      .get(
+        `/api/bills?createdFrom=${encodeURIComponent(
+          todayStart.toISOString(),
+        )}&createdTo=${encodeURIComponent(todayEnd.toISOString())}`,
+      )
+      .set('Authorization', `Bearer ${authToken}`)
+      .expect(200);
+    expect(todayBills.body.length).toBe(2);
+
+    const yesterdayBills = await request(app.getHttpServer())
+      .get(
+        `/api/bills?createdFrom=${encodeURIComponent(
+          yesterdayStart.toISOString(),
+        )}&createdTo=${encodeURIComponent(yesterdayEnd.toISOString())}`,
+      )
+      .set('Authorization', `Bearer ${authToken}`)
+      .expect(200);
+    expect(yesterdayBills.body.length).toBe(0);
+  });
 });

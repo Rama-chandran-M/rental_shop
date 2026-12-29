@@ -19,6 +19,7 @@ import { AddPaymentDto } from './dto/add-payment.dto';
 import { CreateBillDto } from './dto/create-bill.dto';
 import { SearchBillsDto } from './dto/search-bills.dto';
 import { UpdateBillReturnDto } from './dto/update-bill.dto';
+import { UpdatePaymentDto } from './dto/update-payment.dto';
 import { Bill, BillDocument } from './schemas/bill.schema';
 import { Counter, CounterDocument } from './schemas/counter.schema';
 
@@ -124,6 +125,26 @@ export class BillsService {
       });
     }
 
+    const advanceAmount = Number((dto.advanceAmount ?? 0).toFixed(2));
+    if (advanceAmount > 0 && !dto.advancePaymentMethod) {
+      throw new BadRequestException(
+        'Advance payment method (CASH or UPI) is required when advance amount is entered',
+      );
+    }
+
+    const initialPayments =
+      advanceAmount > 0 && dto.advancePaymentMethod
+        ? [
+            {
+              _id: new Types.ObjectId(),
+              amount: advanceAmount,
+              method: dto.advancePaymentMethod,
+              paidAt: rentedAt,
+              note: 'Advance payment',
+            },
+          ]
+        : [];
+
     const created = await this.billModel.create({
       billNo,
       customerName: dto.customerName.trim(),
@@ -134,9 +155,9 @@ export class BillsService {
       rentedAt,
       items: billItems,
       returnEvents: [],
-      payments: [],
+      payments: initialPayments,
       finalizedAmount: 0,
-      paidAmount: 0,
+      paidAmount: advanceAmount,
       balanceDue: 0,
       returnStatus: ReturnStatus.PENDING,
       status: BillStatus.OPEN,
@@ -164,6 +185,17 @@ export class BillsService {
         { customerName: { $regex: escaped, $options: 'i' } },
         { mobileNumber: { $regex: escaped, $options: 'i' } },
       ];
+    }
+
+    if (query.createdFrom || query.createdTo) {
+      const createdAtFilter: Record<string, Date> = {};
+      if (query.createdFrom) {
+        createdAtFilter.$gte = new Date(query.createdFrom);
+      }
+      if (query.createdTo) {
+        createdAtFilter.$lte = new Date(query.createdTo);
+      }
+      filter.createdAt = createdAtFilter;
     }
 
     const asOfDate = query.asOf ? new Date(query.asOf) : new Date();
@@ -422,6 +454,84 @@ export class BillsService {
     });
 
     this.recomputeBillState(bill, paidAt);
+    await bill.save();
+
+    return this.enrichBill(bill, new Date());
+  }
+
+  /**
+   * Updates an existing payment record (amount, method, date, or note) and recomputes bill status.
+   */
+  async updatePayment(id: string, paymentId: string, dto: UpdatePaymentDto) {
+    const bill = await this.billModel.findById(id).exec();
+    if (!bill) {
+      throw new NotFoundException('Bill not found');
+    }
+
+    const payment = bill.payments.find((p) => p._id.toString() === paymentId);
+    if (!payment) {
+      throw new NotFoundException('Payment record not found');
+    }
+
+    const nextAmount =
+      dto.amount !== undefined ? Number(dto.amount.toFixed(2)) : payment.amount;
+
+    const otherPaid = bill.payments
+      .filter((p) => p._id.toString() !== paymentId)
+      .reduce((sum, p) => sum + p.amount, 0);
+    const projectedTotalPaid = Number((otherPaid + nextAmount).toFixed(2));
+
+    if (
+      bill.returnStatus === ReturnStatus.ALL_RETURNED &&
+      nextAmount > payment.amount &&
+      projectedTotalPaid > bill.finalizedAmount + 0.01
+    ) {
+      throw new BadRequestException(
+        `Updated total paid (${projectedTotalPaid}) exceeds finalized bill amount (${bill.finalizedAmount})`,
+      );
+    }
+
+    if (dto.paidAt !== undefined) {
+      const parsedPaidAt = new Date(dto.paidAt);
+      if (Number.isNaN(parsedPaidAt.getTime())) {
+        throw new BadRequestException('Invalid payment date/time');
+      }
+      payment.paidAt = parsedPaidAt;
+    }
+
+    payment.amount = nextAmount;
+    if (dto.method !== undefined) {
+      payment.method = dto.method;
+    }
+    if (dto.note !== undefined) {
+      payment.note = dto.note.trim();
+    }
+
+    this.recomputeBillState(bill, payment.paidAt);
+    await bill.save();
+
+    return this.enrichBill(bill, new Date());
+  }
+
+  /**
+   * Removes an existing payment record and recomputes bill status.
+   */
+  async deletePayment(id: string, paymentId: string) {
+    const bill = await this.billModel.findById(id).exec();
+    if (!bill) {
+      throw new NotFoundException('Bill not found');
+    }
+
+    const originalLen = bill.payments.length;
+    bill.payments = bill.payments.filter(
+      (p) => p._id.toString() !== paymentId,
+    );
+
+    if (bill.payments.length === originalLen) {
+      throw new NotFoundException('Payment record not found');
+    }
+
+    this.recomputeBillState(bill, new Date());
     await bill.save();
 
     return this.enrichBill(bill, new Date());

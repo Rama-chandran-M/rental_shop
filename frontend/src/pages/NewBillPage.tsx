@@ -1,8 +1,8 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react';
-import { Plus, Trash2, Wrench } from 'lucide-react';
+import { Banknote, Plus, Smartphone, Trash2, Wrench } from 'lucide-react';
 import { QuickAddToolModal } from '../components/QuickAddToolModal';
 import { api } from '../services/api';
-import { Bill, IdCardType, PublicConfig, Tool } from '../types';
+import { Bill, IdCardType, PaymentMethod, PublicConfig, Tool } from '../types';
 import { formatCurrency, toDateTimeLocalValue } from '../utils/formatters';
 
 interface NewBillPageProps {
@@ -15,15 +15,47 @@ interface LineItemDraft {
   quantity: number;
 }
 
+function stripDateFromBillNo(fullBillNo: string): string {
+  return fullBillNo.replace(/-\d{8}-/, '-');
+}
+
+function buildDbBillNo(
+  displayBillNo: string,
+  refDate: Date,
+  prefix: string,
+): string {
+  const cleaned = displayBillNo.trim().toUpperCase();
+  if (!cleaned) return '';
+  if (/-\d{8}-/.test(cleaned)) {
+    return cleaned;
+  }
+  const yyyy = refDate.getFullYear();
+  const mm = String(refDate.getMonth() + 1).padStart(2, '0');
+  const dd = String(refDate.getDate()).padStart(2, '0');
+  const dateKey = `${yyyy}${mm}${dd}`;
+
+  const dashIdx = cleaned.indexOf('-');
+  if (dashIdx > 0) {
+    const head = cleaned.slice(0, dashIdx);
+    const tail = cleaned.slice(dashIdx + 1);
+    return `${head}-${dateKey}-${tail}`;
+  }
+  return `${prefix.toUpperCase()}-${dateKey}-${cleaned}`;
+}
+
 export function NewBillPage({ config, onBillCreated }: NewBillPageProps) {
   const [tools, setTools] = useState<Tool[]>([]);
   const [billNo, setBillNo] = useState('');
+  const [suggestedDisplayBillNo, setSuggestedDisplayBillNo] = useState('');
   const [rentedAt, setRentedAt] = useState(() => toDateTimeLocalValue(new Date()));
   const [customerName, setCustomerName] = useState('');
   const [mobileNumber, setMobileNumber] = useState('');
   const [customerAddress, setCustomerAddress] = useState('');
   const [idCardType, setIdCardType] = useState<IdCardType>('AADHAAR');
   const [idCardNumber, setIdCardNumber] = useState('');
+  const [advanceAmountInput, setAdvanceAmountInput] = useState('');
+  const [advancePaymentMethod, setAdvancePaymentMethod] =
+    useState<PaymentMethod>('CASH');
   const [notes, setNotes] = useState('');
   const [items, setItems] = useState<LineItemDraft[]>([
     { toolId: '', quantity: 1 },
@@ -44,10 +76,9 @@ export function NewBillPage({ config, onBillCreated }: NewBillPageProps) {
           api.previewNextBillNo(),
         ]);
         setTools(toolsRes);
-        setBillNo(billNoRes.nextBillNo);
-        if (toolsRes.length > 0) {
-          setItems([{ toolId: toolsRes[0]._id, quantity: 1 }]);
-        }
+        const displayNo = stripDateFromBillNo(billNoRes.nextBillNo);
+        setBillNo(displayNo);
+        setSuggestedDisplayBillNo(displayNo);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to load tools');
       } finally {
@@ -63,7 +94,11 @@ export function NewBillPage({ config, onBillCreated }: NewBillPageProps) {
       const res = await api.previewNextBillNo(
         Number.isNaN(parsed.getTime()) ? undefined : parsed.toISOString(),
       );
-      setBillNo(res.nextBillNo);
+      const displayNo = stripDateFromBillNo(res.nextBillNo);
+      setSuggestedDisplayBillNo(displayNo);
+      if (!billNo || billNo.trim().toUpperCase() === suggestedDisplayBillNo) {
+        setBillNo(displayNo);
+      }
     } catch {
       // keep existing value
     }
@@ -77,7 +112,14 @@ export function NewBillPage({ config, onBillCreated }: NewBillPageProps) {
     }, 0);
   }, [items, tools]);
 
+  const hasUnselectedTool = items.some((row) => !row.toolId);
+
   const handleAddRow = () => {
+    if (hasUnselectedTool) {
+      setError('Please select a tool in the current card before adding another.');
+      return;
+    }
+    setError('');
     setItems((prev) => [...prev, { toolId: '', quantity: 1 }]);
   };
 
@@ -116,10 +158,22 @@ export function NewBillPage({ config, onBillCreated }: NewBillPageProps) {
       return;
     }
 
+    const parsedAdvance = Number(advanceAmountInput || 0);
+    if (Number.isNaN(parsedAdvance) || parsedAdvance < 0) {
+      setError('Advance amount must be 0 or greater.');
+      return;
+    }
+
     setSubmitting(true);
     try {
+      const trimmedDisplay = billNo.trim().toUpperCase();
+      const resolvedBillNo =
+        !trimmedDisplay || trimmedDisplay === suggestedDisplayBillNo
+          ? undefined
+          : buildDbBillNo(trimmedDisplay, rentedDate, config.billPrefix);
+
       const created = await api.createBill({
-        billNo: billNo.trim() || undefined,
+        billNo: resolvedBillNo,
         customerName: customerName.trim(),
         customerAddress: customerAddress.trim(),
         mobileNumber: mobileNumber.trim(),
@@ -127,6 +181,9 @@ export function NewBillPage({ config, onBillCreated }: NewBillPageProps) {
         idCardNumber: idCardNumber.trim() || undefined,
         rentedAt: rentedDate.toISOString(),
         items: validItems,
+        advanceAmount: parsedAdvance > 0 ? parsedAdvance : undefined,
+        advancePaymentMethod:
+          parsedAdvance > 0 ? advancePaymentMethod : undefined,
         notes: notes.trim() || undefined,
       });
 
@@ -179,7 +236,7 @@ export function NewBillPage({ config, onBillCreated }: NewBillPageProps) {
               required
               value={billNo}
               onChange={(e) => setBillNo(e.target.value)}
-              placeholder="BILL-YYYYMMDD-0001"
+              placeholder={`${config.billPrefix}-0001`}
               className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-base sm:text-sm font-bold text-slate-900 focus:ring-2 focus:ring-amber-500 outline-none"
             />
           </div>
@@ -303,8 +360,14 @@ export function NewBillPage({ config, onBillCreated }: NewBillPageProps) {
               </button>
               <button
                 type="button"
+                disabled={hasUnselectedTool || tools.length === 0}
+                title={
+                  hasUnselectedTool
+                    ? 'Select a tool in the open card first'
+                    : 'Add another tool'
+                }
                 onClick={handleAddRow}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" /> Add Another Tool
               </button>
@@ -345,7 +408,7 @@ export function NewBillPage({ config, onBillCreated }: NewBillPageProps) {
                         }
                         className="w-full px-3 py-2.5 sm:py-2 border border-slate-300 rounded-lg text-base sm:text-sm bg-white focus:ring-2 focus:ring-amber-500 outline-none"
                       >
-                        <option value="">-- Select Tool --</option>
+                        <option value="">Select tool to rent...</option>
                         {tools.map((tool) => (
                           <option key={tool._id} value={tool._id}>
                             {tool.name} — {formatCurrency(tool.dailyRate, cur)}/day
@@ -426,6 +489,61 @@ export function NewBillPage({ config, onBillCreated }: NewBillPageProps) {
           )}
         </div>
 
+        {/* Advance Payment (Optional) */}
+        <div className="border-t border-slate-200 pt-5 space-y-3">
+          <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wide">
+            Advance Payment (Optional)
+          </h3>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 uppercase mb-1.5">
+                Advance Paid ({cur})
+              </label>
+              <input
+                type="number"
+                inputMode="decimal"
+                min="0"
+                step="0.01"
+                value={advanceAmountInput}
+                onChange={(e) => setAdvanceAmountInput(e.target.value)}
+                placeholder="0"
+                className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-base sm:text-sm font-bold text-slate-900 focus:ring-2 focus:ring-amber-500 outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 uppercase mb-1.5">
+                Payment Mode
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAdvancePaymentMethod('CASH')}
+                  className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl border text-sm font-semibold cursor-pointer transition ${
+                    advancePaymentMethod === 'CASH'
+                      ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  <Banknote className="w-4 h-4" /> Cash
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAdvancePaymentMethod('UPI')}
+                  className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl border text-sm font-semibold cursor-pointer transition ${
+                    advancePaymentMethod === 'UPI'
+                      ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  <Smartphone className="w-4 h-4" /> UPI
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
         {/* Notes & Summary Footer */}
         <div className="border-t border-slate-200 pt-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex-1">
@@ -444,6 +562,11 @@ export function NewBillPage({ config, onBillCreated }: NewBillPageProps) {
               <p className="text-xl font-extrabold text-slate-900">
                 {formatCurrency(dailyEstimate, cur)}
               </p>
+              {Number(advanceAmountInput || 0) > 0 && (
+                <p className="text-xs font-semibold text-emerald-700">
+                  Advance: {formatCurrency(Number(advanceAmountInput || 0), cur)}
+                </p>
+              )}
             </div>
             <button
               type="submit"

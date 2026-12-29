@@ -11,5 +11,13 @@ export class SearchBillsDto {
 
   @IsOptional()
   @IsDateString()
+  createdFrom?: string;
+
+  @IsOptional()
+  @IsDateString()
+  createdTo?: string;
+
+  @IsOptional()
+  @IsDateString()
   asOf?: string;
 }
