@@ -67,14 +67,35 @@ export function UpdateBillModal({
   const [editPayMethod, setEditPayMethod] = useState<PaymentMethod>('CASH');
   const [editPayDate, setEditPayDate] = useState('');
   const [editPayNote, setEditPayNote] = useState('');
+  const [editReturnQuantities, setEditReturnQuantities] = useState<
+    Record<string, number>
+  >({});
   const [savingPaymentEdit, setSavingPaymentEdit] = useState(false);
 
   useEffect(() => {
     if (bill.status === 'PARTIAL') {
       setShowSettlementPanel(true);
       setSettlementMode('payment_only');
+    } else if (bill.status === 'OPEN' && bill.returnStatus !== 'ALL_RETURNED') {
+      setSettlementMode('return');
     }
-  }, [bill.status]);
+  }, [bill.status, bill.returnStatus]);
+
+  const getLinkedReturnEvents = (p: PaymentRecord) => {
+    if (p.linkedReturnEventIds && p.linkedReturnEventIds.length > 0) {
+      const idSet = new Set(p.linkedReturnEventIds);
+      return bill.returnEvents.filter((ev) => idSet.has(ev._id));
+    }
+    return bill.returnEvents.filter((ev) => ev.paymentId === p._id);
+  };
+
+  const syncReturnQuantitiesFromBill = (targetBill: Bill) => {
+    const synced: Record<string, number> = {};
+    for (const item of targetBill.items) {
+      synced[item._id] = item.remainingQuantity;
+    }
+    setReturnQuantities(synced);
+  };
 
   const startEditPayment = (p: PaymentRecord) => {
     setError('');
@@ -83,20 +104,153 @@ export function UpdateBillModal({
     setEditPayMethod(p.method);
     setEditPayDate(toDateTimeLocalValue(new Date(p.paidAt)));
     setEditPayNote(p.note || '');
+
+    const linkedEvents = getLinkedReturnEvents(p);
+    const initialReturns: Record<string, number> = {};
+    for (const item of bill.items) {
+      initialReturns[item._id] = linkedEvents
+        .filter((ev) => ev.itemId === item._id)
+        .reduce((sum, ev) => sum + ev.quantityReturned, 0);
+    }
+    setEditReturnQuantities(initialReturns);
   };
+
+  const handleEditReturnQtyChange = (
+    itemId: string,
+    nextQty: number,
+    maxQty: number,
+  ) => {
+    const clamped = Math.max(0, Math.min(maxQty, Math.floor(nextQty)));
+    setEditReturnQuantities((prev) => ({ ...prev, [itemId]: clamped }));
+  };
+
+  const rentedAtDate = useMemo(() => new Date(bill.rentedAt), [bill.rentedAt]);
+
+  const editingPaymentMeta = useMemo(() => {
+    if (!editingPaymentId) return null;
+    const payment = bill.payments.find((p) => p._id === editingPaymentId);
+    if (!payment) return null;
+
+    const linkedEvents = getLinkedReturnEvents(payment);
+    const hasToolReturns = linkedEvents.length > 0;
+    const parsed = new Date(editPayDate);
+    const validDate = Number.isNaN(parsed.getTime())
+      ? new Date(payment.paidAt)
+      : parsed;
+    const isBeforeRent = validDate.getTime() < rentedAtDate.getTime();
+    const editDuration = calculateRentalDuration(
+      rentedAtDate,
+      isBeforeRent ? rentedAtDate : validDate,
+      config.rental,
+    );
+
+    const editableItems = hasToolReturns
+      ? bill.items
+          .map((item) => {
+            const currLinkedQty = linkedEvents
+              .filter((ev) => ev.itemId === item._id)
+              .reduce((sum, ev) => sum + ev.quantityReturned, 0);
+            const maxEditableQty = item.remainingQuantity + currLinkedQty;
+            const qty = Math.min(
+              maxEditableQty,
+              Math.max(0, editReturnQuantities[item._id] ?? currLinkedQty),
+            );
+            const lineAmount = calculateLineAmount(
+              editDuration.billedDays,
+              qty,
+              item.dailyRate,
+            );
+            return {
+              item,
+              currLinkedQty,
+              maxEditableQty,
+              qty,
+              lineAmount,
+            };
+          })
+          .filter(
+            (entry) =>
+              entry.currLinkedQty > 0 || entry.item.remainingQuantity > 0,
+          )
+      : [];
+
+    const totalEditReturnQty = editableItems.reduce(
+      (sum, entry) => sum + entry.qty,
+      0,
+    );
+    const editReturnSubtotal = Number(
+      editableItems
+        .reduce((sum, entry) => sum + entry.lineAmount, 0)
+        .toFixed(2),
+    );
+
+    return {
+      hasToolReturns,
+      isBeforeRent,
+      editDuration,
+      editableItems,
+      totalEditReturnQty,
+      editReturnSubtotal,
+    };
+  }, [
+    editingPaymentId,
+    bill.payments,
+    bill.returnEvents,
+    bill.items,
+    editPayDate,
+    editReturnQuantities,
+    rentedAtDate,
+    config.rental,
+  ]);
 
   const handleSavePaymentEdit = async (paymentId: string) => {
     setError('');
-    const amt = Number(editPayAmount);
-    if (Number.isNaN(amt) || amt <= 0) {
-      setError('Payment amount must be greater than 0.');
+    const amt = Number(editPayAmount === '' ? 0 : editPayAmount);
+    const hasReturns = Boolean(editingPaymentMeta?.hasToolReturns);
+
+    if (Number.isNaN(amt) || (!hasReturns && amt <= 0) || (hasReturns && amt < 0)) {
+      setError(
+        hasReturns
+          ? 'Payment amount must be 0 or greater.'
+          : 'Payment amount must be greater than 0.',
+      );
       return;
     }
+
+    if (
+      hasReturns &&
+      amt === 0 &&
+      (editingPaymentMeta?.totalEditReturnQty ?? 0) === 0
+    ) {
+      setError(
+        'Keep at least one returned tool, enter a payment amount > 0, or click Delete.',
+      );
+      return;
+    }
+
     const parsedDate = new Date(editPayDate);
     if (Number.isNaN(parsedDate.getTime())) {
       setError('Please enter a valid payment date and time.');
       return;
     }
+
+    if (
+      editingPaymentMeta?.hasToolReturns &&
+      editingPaymentMeta.totalEditReturnQty > 0 &&
+      parsedDate.getTime() < rentedAtDate.getTime()
+    ) {
+      setError('Return date and time cannot be earlier than rented date and time.');
+      return;
+    }
+
+    const returnsPayload = editingPaymentMeta?.hasToolReturns
+      ? editingPaymentMeta.editableItems
+          .filter((entry) => entry.qty > 0)
+          .map((entry) => ({
+            itemId: entry.item._id,
+            quantity: entry.qty,
+          }))
+      : undefined;
 
     setSavingPaymentEdit(true);
     try {
@@ -105,9 +259,11 @@ export function UpdateBillModal({
         method: editPayMethod,
         paidAt: parsedDate.toISOString(),
         note: editPayNote.trim(),
+        ...(returnsPayload !== undefined ? { returns: returnsPayload } : {}),
       });
       setEditingPaymentId(null);
       setHasEditedAmount(false);
+      syncReturnQuantitiesFromBill(updated);
       if (onBillChanged) {
         onBillChanged(updated);
       } else {
@@ -120,14 +276,23 @@ export function UpdateBillModal({
     }
   };
 
-  const handleDeletePayment = async (paymentId: string) => {
-    if (!window.confirm('Delete this payment record?')) return;
+  const handleDeletePayment = async (p: PaymentRecord) => {
+    const linkedEvents = getLinkedReturnEvents(p);
+    const confirmMsg =
+      linkedEvents.length > 0
+        ? p.amount === 0
+          ? 'Delete this tool return entry and mark those tool(s) as out again?'
+          : 'Delete this payment record and reverse its marked tool return(s)?'
+        : 'Delete this payment record?';
+
+    if (!window.confirm(confirmMsg)) return;
     setError('');
     setSavingPaymentEdit(true);
     try {
-      const updated = await api.deletePayment(bill._id, paymentId);
+      const updated = await api.deletePayment(bill._id, p._id);
       setEditingPaymentId(null);
       setHasEditedAmount(false);
+      syncReturnQuantitiesFromBill(updated);
       if (onBillChanged) {
         onBillChanged(updated);
       } else {
@@ -140,7 +305,6 @@ export function UpdateBillModal({
     }
   };
 
-  const rentedAtDate = useMemo(() => new Date(bill.rentedAt), [bill.rentedAt]);
   const returnDate = useMemo(() => {
     const d = new Date(returnedAtInput);
     return Number.isNaN(d.getTime()) ? new Date() : d;
@@ -251,11 +415,20 @@ export function UpdateBillModal({
     for (const payment of bill.payments) {
       let remainingPayment = payment.amount;
       const paidTs = new Date(payment.paidAt).getTime();
+      const linkedSet =
+        payment.linkedReturnEventIds && payment.linkedReturnEventIds.length > 0
+          ? new Set(payment.linkedReturnEventIds)
+          : null;
 
       for (let i = 0; i < bill.returnEvents.length; i++) {
         if (remainingPayment <= 0) break;
         const ev = bill.returnEvents[i];
-        if (new Date(ev.returnedAt).getTime() === paidTs) {
+        const isMatch = linkedSet
+          ? linkedSet.has(ev._id)
+          : ev.paymentId
+          ? ev.paymentId === payment._id
+          : new Date(ev.returnedAt).getTime() === paidTs;
+        if (isMatch) {
           const room = Math.max(0, ev.lineAmount - returnPaid[i]);
           const alloc = Math.min(room, remainingPayment);
           returnPaid[i] = Number((returnPaid[i] + alloc).toFixed(2));
@@ -764,20 +937,27 @@ export function UpdateBillModal({
             </div>
           </div>
 
-          {/* Payment History Below Totals */}
+          {/* Payment & Tool Return History Below Totals */}
           <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70">
             <p className="text-xs font-bold text-slate-700 uppercase mb-2.5 flex items-center gap-1.5">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600" /> Payment History
+              <CheckCircle2 className="w-4 h-4 text-emerald-600" /> Payment &amp; Tool Return History
             </p>
             {bill.payments.length === 0 ? (
-              <p className="text-xs text-slate-500">No payments recorded yet.</p>
+              <p className="text-xs text-slate-500">
+                No payments or tool returns recorded yet.
+              </p>
             ) : (
-              <div className="space-y-2 max-h-64 overflow-y-auto text-xs">
-                {bill.payments.map((p) =>
-                  editingPaymentId === p._id ? (
+              <div
+                className={`space-y-2 text-xs ${
+                  editingPaymentId ? '' : 'max-h-64 overflow-y-auto'
+                }`}
+              >
+                {bill.payments.map((p) => {
+                  const linkedEvents = getLinkedReturnEvents(p);
+                  return editingPaymentId === p._id ? (
                     <div
                       key={p._id}
-                      className="bg-white p-3 rounded-xl border-2 border-amber-300 space-y-2.5"
+                      className="bg-white p-3 rounded-xl border-2 border-amber-300 space-y-3"
                     >
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                         <div>
@@ -811,13 +991,39 @@ export function UpdateBillModal({
                         </div>
 
                         <div>
-                          <label className="block text-[10px] font-semibold text-slate-600 uppercase mb-1">
-                            Amount ({cur})
-                          </label>
+                          <div className="flex items-center justify-between gap-1 mb-1">
+                            <label className="block text-[10px] font-semibold text-slate-600 uppercase">
+                              Amount ({cur})
+                            </label>
+                            {editingPaymentMeta?.hasToolReturns &&
+                              editingPaymentMeta.editReturnSubtotal > 0 &&
+                              Math.abs(
+                                editingPaymentMeta.editReturnSubtotal -
+                                  Number(editPayAmount || 0),
+                              ) > 0.01 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setEditPayAmount(
+                                      String(
+                                        editingPaymentMeta.editReturnSubtotal,
+                                      ),
+                                    )
+                                  }
+                                  className="text-[10px] font-bold text-amber-700 hover:underline cursor-pointer"
+                                >
+                                  Set{' '}
+                                  {formatCurrency(
+                                    editingPaymentMeta.editReturnSubtotal,
+                                    cur,
+                                  )}
+                                </button>
+                              )}
+                          </div>
                           <input
                             type="number"
                             inputMode="decimal"
-                            min="0.01"
+                            min={editingPaymentMeta?.hasToolReturns ? '0' : '0.01'}
                             step="0.01"
                             value={editPayAmount}
                             onChange={(e) => setEditPayAmount(e.target.value)}
@@ -838,6 +1044,144 @@ export function UpdateBillModal({
                         </div>
                       </div>
 
+                      {editingPaymentMeta?.hasToolReturns && (
+                        <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-[10px] font-bold text-slate-600 uppercase">
+                              Tools Returned in This Payment (
+                              {editingPaymentMeta.editDuration.billedDays}{' '}
+                              {editingPaymentMeta.editDuration.billedDays === 1
+                                ? 'Day'
+                                : 'Days'}
+                              )
+                            </p>
+                            <span className="text-[11px] font-extrabold text-slate-900">
+                              Subtotal:{' '}
+                              {formatCurrency(
+                                editingPaymentMeta.editReturnSubtotal,
+                                cur,
+                              )}
+                            </span>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            {editingPaymentMeta.editableItems.map(
+                              ({
+                                item,
+                                currLinkedQty,
+                                maxEditableQty,
+                                qty,
+                                lineAmount,
+                              }) => (
+                                <div
+                                  key={item._id}
+                                  className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2 rounded-lg border ${
+                                    qty > 0
+                                      ? 'border-amber-300 bg-amber-50/50'
+                                      : 'border-slate-200 bg-white'
+                                  }`}
+                                >
+                                  <label className="flex items-center gap-2 cursor-pointer min-w-0">
+                                    <input
+                                      type="checkbox"
+                                      checked={qty > 0}
+                                      onChange={(e) =>
+                                        handleEditReturnQtyChange(
+                                          item._id,
+                                          e.target.checked
+                                            ? currLinkedQty > 0
+                                              ? currLinkedQty
+                                              : maxEditableQty
+                                            : 0,
+                                          maxEditableQty,
+                                        )
+                                      }
+                                      className="w-4 h-4 accent-amber-500 shrink-0 cursor-pointer"
+                                    />
+                                    <div className="min-w-0">
+                                      <div className="font-bold text-slate-900 truncate">
+                                        {item.toolName}
+                                      </div>
+                                      <div className="text-[10px] text-slate-500">
+                                        {formatCurrency(item.dailyRate, cur)}/day •
+                                        max {maxEditableQty}
+                                      </div>
+                                    </div>
+                                  </label>
+
+                                  <div className="flex items-center justify-between sm:justify-end gap-2.5 pl-6 sm:pl-0">
+                                    <div className="flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleEditReturnQtyChange(
+                                            item._id,
+                                            qty - 1,
+                                            maxEditableQty,
+                                          )
+                                        }
+                                        className="w-7 h-7 rounded-md border border-slate-300 bg-white font-bold text-xs hover:bg-slate-100 cursor-pointer"
+                                      >
+                                        −
+                                      </button>
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        max={maxEditableQty}
+                                        value={qty}
+                                        onChange={(e) =>
+                                          handleEditReturnQtyChange(
+                                            item._id,
+                                            Number(e.target.value),
+                                            maxEditableQty,
+                                          )
+                                        }
+                                        className="w-11 py-1 text-center border border-slate-300 bg-white rounded-md text-xs font-bold"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleEditReturnQtyChange(
+                                            item._id,
+                                            qty + 1,
+                                            maxEditableQty,
+                                          )
+                                        }
+                                        className="w-7 h-7 rounded-md border border-slate-300 bg-white font-bold text-xs hover:bg-slate-100 cursor-pointer"
+                                      >
+                                        +
+                                      </button>
+                                    </div>
+
+                                    <div className="text-right min-w-[68px]">
+                                      <div className="font-extrabold text-slate-900">
+                                        {formatCurrency(lineAmount, cur)}
+                                      </div>
+                                      <div className="text-[10px] text-slate-500">
+                                        {qty} ×{' '}
+                                        {
+                                          editingPaymentMeta.editDuration
+                                            .billedDays
+                                        }
+                                        d
+                                      </div>
+                                    </div>
+                                  </div>
+                                </div>
+                              ),
+                            )}
+                          </div>
+
+                          {editingPaymentMeta.totalEditReturnQty === 0 && (
+                            <p className="text-[11px] font-medium text-amber-800">
+                              {Number(editPayAmount || 0) > 0
+                                ? 'All tools unchecked — saving will mark these tools as not returned yet and keep only the payment.'
+                                : 'All tools unchecked and amount is 0 — enter an amount > 0, keep a tool checked, or click Delete.'}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
                       <div>
                         <label className="block text-[10px] font-semibold text-slate-600 uppercase mb-1">
                           Note
@@ -855,7 +1199,7 @@ export function UpdateBillModal({
                         <button
                           type="button"
                           disabled={savingPaymentEdit}
-                          onClick={() => handleDeletePayment(p._id)}
+                          onClick={() => handleDeletePayment(p)}
                           className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 font-semibold hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" /> Delete
@@ -875,7 +1219,7 @@ export function UpdateBillModal({
                             onClick={() => handleSavePaymentEdit(p._id)}
                             className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold disabled:opacity-50 cursor-pointer"
                           >
-                            {savingPaymentEdit ? 'Saving...' : 'Save Payment'}
+                            {savingPaymentEdit ? 'Saving...' : 'Save Changes'}
                           </button>
                         </div>
                       </div>
@@ -886,8 +1230,16 @@ export function UpdateBillModal({
                       className="flex flex-wrap justify-between items-center gap-2 bg-white px-3 py-2 rounded-lg border border-slate-200"
                     >
                       <div className="flex flex-wrap items-center gap-2 min-w-0">
-                        <span className="font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-800">
-                          {p.method}
+                        <span
+                          className={`font-bold px-2 py-0.5 rounded ${
+                            p.amount === 0 && linkedEvents.length > 0
+                              ? 'bg-amber-100 text-amber-900'
+                              : 'bg-slate-100 text-slate-800'
+                          }`}
+                        >
+                          {p.amount === 0 && linkedEvents.length > 0
+                            ? 'RETURN'
+                            : p.method}
                         </span>
                         <span className="text-slate-600">
                           {formatDateTime(p.paidAt)}
@@ -897,23 +1249,41 @@ export function UpdateBillModal({
                             — {p.note}
                           </span>
                         )}
+                        {linkedEvents.length > 0 && (
+                          <span className="inline-flex flex-wrap items-center gap-1">
+                            {linkedEvents.map((ev) => (
+                              <span
+                                key={ev._id}
+                                className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-semibold text-[11px]"
+                              >
+                                {ev.toolName} × {ev.quantityReturned}
+                              </span>
+                            ))}
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
-                        <span className="font-bold text-emerald-700 text-sm">
+                        <span
+                          className={`font-bold text-sm ${
+                            p.amount === 0
+                              ? 'text-slate-500'
+                              : 'text-emerald-700'
+                          }`}
+                        >
                           {formatCurrency(p.amount, cur)}
                         </span>
                         <button
                           type="button"
                           onClick={() => startEditPayment(p)}
-                          title="Edit payment"
+                          title="Edit record"
                           className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-300 text-slate-600 hover:bg-slate-100 hover:text-slate-900 font-semibold cursor-pointer"
                         >
                           <Pencil className="w-3 h-3" /> Edit
                         </button>
                       </div>
                     </div>
-                  ),
-                )}
+                  );
+                })}
               </div>
             )}
           </div>

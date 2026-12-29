@@ -376,12 +376,18 @@ export class BillsService {
       );
     }
 
+    const paymentId =
+      validatedUpdates.length > 0 || (amountCollected > 0 && dto.paymentMethod)
+        ? new Types.ObjectId()
+        : null;
+
     // Apply item returns
     for (const update of validatedUpdates) {
       const item = bill.items[update.itemIndex];
       item.returnedQuantity += update.qtyToReturn;
       bill.returnEvents.push({
         _id: new Types.ObjectId(),
+        paymentId,
         itemId: item._id,
         toolId: item.toolId,
         toolName: item.toolName,
@@ -395,16 +401,18 @@ export class BillsService {
       });
     }
 
-    if (amountCollected > 0 && dto.paymentMethod) {
+    if (paymentId) {
       bill.payments.push({
-        _id: new Types.ObjectId(),
+        _id: paymentId,
         amount: amountCollected,
-        method: dto.paymentMethod,
+        method: dto.paymentMethod ?? PaymentMethod.CASH,
         paidAt: returnedAt,
         note:
           dto.paymentNote?.trim() ||
           (validatedUpdates.length > 0
-            ? 'Payment on tool return'
+            ? amountCollected > 0
+              ? 'Payment on tool return'
+              : 'Tool returned (no payment)'
             : 'Balance settlement payment'),
       });
     }
@@ -460,7 +468,8 @@ export class BillsService {
   }
 
   /**
-   * Updates an existing payment record (amount, method, date, or note) and recomputes bill status.
+   * Updates an existing payment/return record (amount, method, date, note, and any tool returns marked in it)
+   * and recomputes bill state. Also materializes legacy unlinked return groups (`unlinked_<ts>`).
    */
   async updatePayment(id: string, paymentId: string, dto: UpdatePaymentDto) {
     const bill = await this.billModel.findById(id).exec();
@@ -468,38 +477,202 @@ export class BillsService {
       throw new NotFoundException('Bill not found');
     }
 
-    const payment = bill.payments.find((p) => p._id.toString() === paymentId);
-    if (!payment) {
+    const prevPaidAmount = bill.paidAmount;
+    const prevFinalizedAmount = bill.finalizedAmount;
+    const paymentReturnMap = this.resolvePaymentReturnMap(bill);
+
+    let payment = bill.payments.find((p) => p._id.toString() === paymentId);
+    let linkedReturnIdSet: Set<string>;
+
+    if (!payment && paymentId.startsWith('unlinked_')) {
+      const ts = Number(paymentId.slice('unlinked_'.length));
+      if (Number.isNaN(ts)) {
+        throw new NotFoundException('Return record not found');
+      }
+      const claimedIds = new Set<string>();
+      for (const evIds of paymentReturnMap.values()) {
+        for (const evId of evIds) {
+          claimedIds.add(evId.toString());
+        }
+      }
+      const unlinkedAtTs = bill.returnEvents.filter(
+        (ev) =>
+          !claimedIds.has(ev._id.toString()) && ev.returnedAt.getTime() === ts,
+      );
+      if (unlinkedAtTs.length === 0) {
+        throw new NotFoundException('Return record not found');
+      }
+
+      bill.payments.push({
+        _id: new Types.ObjectId(),
+        amount: 0,
+        method: dto.method ?? PaymentMethod.CASH,
+        paidAt: new Date(ts),
+        note: 'Tool returned (no payment)',
+      });
+      payment = bill.payments[bill.payments.length - 1];
+      linkedReturnIdSet = new Set(unlinkedAtTs.map((ev) => ev._id.toString()));
+    } else if (!payment) {
       throw new NotFoundException('Payment record not found');
-    }
-
-    const nextAmount =
-      dto.amount !== undefined ? Number(dto.amount.toFixed(2)) : payment.amount;
-
-    const otherPaid = bill.payments
-      .filter((p) => p._id.toString() !== paymentId)
-      .reduce((sum, p) => sum + p.amount, 0);
-    const projectedTotalPaid = Number((otherPaid + nextAmount).toFixed(2));
-
-    if (
-      bill.returnStatus === ReturnStatus.ALL_RETURNED &&
-      nextAmount > payment.amount &&
-      projectedTotalPaid > bill.finalizedAmount + 0.01
-    ) {
-      throw new BadRequestException(
-        `Updated total paid (${projectedTotalPaid}) exceeds finalized bill amount (${bill.finalizedAmount})`,
+    } else {
+      linkedReturnIdSet = new Set(
+        (paymentReturnMap.get(paymentId) ?? []).map((oid) => oid.toString()),
       );
     }
 
+    let nextPaidAt = payment.paidAt;
     if (dto.paidAt !== undefined) {
       const parsedPaidAt = new Date(dto.paidAt);
       if (Number.isNaN(parsedPaidAt.getTime())) {
         throw new BadRequestException('Invalid payment date/time');
       }
-      payment.paidAt = parsedPaidAt;
+      nextPaidAt = parsedPaidAt;
+    }
+
+    const nextAmount =
+      dto.amount !== undefined ? Number(dto.amount.toFixed(2)) : payment.amount;
+
+    const hasExplicitReturnsUpdate = dto.returns !== undefined;
+    const hasLinkedReturns = linkedReturnIdSet.size > 0;
+    let remainingReturnQtyAfterUpdate = 0;
+
+    if (hasExplicitReturnsUpdate || hasLinkedReturns) {
+      const existingLinkedEvents = bill.returnEvents.filter((ev) =>
+        linkedReturnIdSet.has(ev._id.toString()),
+      );
+      const otherReturnEvents = bill.returnEvents.filter(
+        (ev) => !linkedReturnIdSet.has(ev._id.toString()),
+      );
+
+      if (hasExplicitReturnsUpdate || dto.paidAt !== undefined) {
+        const desiredQtyByItem = new Map<string, number>();
+
+        if (hasExplicitReturnsUpdate && dto.returns) {
+          for (const entry of dto.returns) {
+            desiredQtyByItem.set(
+              entry.itemId,
+              (desiredQtyByItem.get(entry.itemId) ?? 0) + entry.quantity,
+            );
+          }
+        } else {
+          for (const ev of existingLinkedEvents) {
+            const key = ev.itemId.toString();
+            desiredQtyByItem.set(
+              key,
+              (desiredQtyByItem.get(key) ?? 0) + ev.quantityReturned,
+            );
+          }
+        }
+
+        const otherReturnedByItem = new Map<string, number>();
+        for (const ev of otherReturnEvents) {
+          const key = ev.itemId.toString();
+          otherReturnedByItem.set(
+            key,
+            (otherReturnedByItem.get(key) ?? 0) + ev.quantityReturned,
+          );
+        }
+
+        remainingReturnQtyAfterUpdate = Array.from(
+          desiredQtyByItem.values(),
+        ).reduce((sum, qty) => sum + qty, 0);
+
+        if (
+          remainingReturnQtyAfterUpdate > 0 &&
+          nextPaidAt.getTime() < bill.rentedAt.getTime()
+        ) {
+          throw new BadRequestException(
+            'Return date and time cannot be earlier than rented date and time',
+          );
+        }
+
+        if (nextAmount <= 0 && remainingReturnQtyAfterUpdate === 0) {
+          throw new BadRequestException(
+            'Payment amount must be greater than 0 when no tool return is marked (use Delete to remove this record).',
+          );
+        }
+
+        const rules = this.getRentalRules();
+        const duration = calculateRentalDuration(
+          bill.rentedAt,
+          nextPaidAt.getTime() < bill.rentedAt.getTime()
+            ? bill.rentedAt
+            : nextPaidAt,
+          rules,
+        );
+
+        const rebuiltLinkedEvents: typeof bill.returnEvents = [];
+        for (const [itemId, desiredQty] of desiredQtyByItem.entries()) {
+          const billItem = bill.items.find(
+            (item) => item._id.toString() === itemId,
+          );
+          if (!billItem) {
+            throw new NotFoundException(`Bill item ${itemId} not found`);
+          }
+
+          const otherQty = otherReturnedByItem.get(itemId) ?? 0;
+          const maxEditable = billItem.quantity - otherQty;
+          if (desiredQty > maxEditable) {
+            throw new BadRequestException(
+              `Cannot mark ${desiredQty} unit(s) of "${billItem.toolName}" returned. Only ${maxEditable} unit(s) available after other returns.`,
+            );
+          }
+
+          if (desiredQty > 0) {
+            const prevEvent = existingLinkedEvents.find(
+              (ev) => ev.itemId.toString() === itemId,
+            );
+            rebuiltLinkedEvents.push({
+              _id: prevEvent?._id ?? new Types.ObjectId(),
+              paymentId: payment._id,
+              itemId: billItem._id,
+              toolId: billItem.toolId,
+              toolName: billItem.toolName,
+              quantityReturned: desiredQty,
+              rentedAt: bill.rentedAt,
+              returnedAt: nextPaidAt,
+              elapsedHours: duration.elapsedHours,
+              daysCharged: duration.billedDays,
+              dailyRate: billItem.dailyRate,
+              lineAmount: calculateLineAmount(
+                duration.billedDays,
+                desiredQty,
+                billItem.dailyRate,
+              ),
+            });
+          }
+        }
+
+        bill.returnEvents = [...otherReturnEvents, ...rebuiltLinkedEvents].sort(
+          (a, b) => a.returnedAt.getTime() - b.returnedAt.getTime(),
+        );
+
+        for (const item of bill.items) {
+          item.returnedQuantity = bill.returnEvents
+            .filter((ev) => ev.itemId.toString() === item._id.toString())
+            .reduce((sum, ev) => sum + ev.quantityReturned, 0);
+        }
+      } else {
+        remainingReturnQtyAfterUpdate = existingLinkedEvents.reduce(
+          (sum, ev) => sum + ev.quantityReturned,
+          0,
+        );
+        if (nextAmount <= 0 && remainingReturnQtyAfterUpdate === 0) {
+          throw new BadRequestException(
+            'Payment amount must be greater than 0 when no tool return is marked (use Delete to remove this record).',
+          );
+        }
+        // Persist explicit paymentId links on legacy return events when edited
+        for (const ev of existingLinkedEvents) {
+          ev.paymentId = payment._id;
+        }
+      }
+    } else if (nextAmount <= 0) {
+      throw new BadRequestException('Payment amount must be greater than 0.');
     }
 
     payment.amount = nextAmount;
+    payment.paidAt = nextPaidAt;
     if (dto.method !== undefined) {
       payment.method = dto.method;
     }
@@ -507,14 +680,28 @@ export class BillsService {
       payment.note = dto.note.trim();
     }
 
-    this.recomputeBillState(bill, payment.paidAt);
+    this.recomputeBillState(bill, nextPaidAt);
+
+    if (
+      bill.returnStatus === ReturnStatus.ALL_RETURNED &&
+      bill.paidAmount > bill.finalizedAmount + 0.009 &&
+      (bill.paidAmount > prevPaidAmount + 0.009 ||
+        bill.finalizedAmount < prevFinalizedAmount - 0.009 ||
+        hasExplicitReturnsUpdate)
+    ) {
+      throw new BadRequestException(
+        `Updated total paid (${bill.paidAmount}) exceeds finalized bill amount (${bill.finalizedAmount}). Please adjust the payment amount accordingly.`,
+      );
+    }
+
     await bill.save();
 
     return this.enrichBill(bill, new Date());
   }
 
   /**
-   * Removes an existing payment record and recomputes bill status.
+   * Removes an existing payment/return record (and any tool returns linked to it)
+   * and recomputes bill status.
    */
   async deletePayment(id: string, paymentId: string) {
     const bill = await this.billModel.findById(id).exec();
@@ -522,13 +709,58 @@ export class BillsService {
       throw new NotFoundException('Bill not found');
     }
 
-    const originalLen = bill.payments.length;
-    bill.payments = bill.payments.filter(
-      (p) => p._id.toString() !== paymentId,
-    );
+    const paymentReturnMap = this.resolvePaymentReturnMap(bill);
 
-    if (bill.payments.length === originalLen) {
-      throw new NotFoundException('Payment record not found');
+    if (paymentId.startsWith('unlinked_')) {
+      const ts = Number(paymentId.slice('unlinked_'.length));
+      if (Number.isNaN(ts)) {
+        throw new NotFoundException('Return record not found');
+      }
+      const claimedIds = new Set<string>();
+      for (const evIds of paymentReturnMap.values()) {
+        for (const evId of evIds) {
+          claimedIds.add(evId.toString());
+        }
+      }
+      const toRemove = new Set(
+        bill.returnEvents
+          .filter(
+            (ev) =>
+              !claimedIds.has(ev._id.toString()) &&
+              ev.returnedAt.getTime() === ts,
+          )
+          .map((ev) => ev._id.toString()),
+      );
+      if (toRemove.size === 0) {
+        throw new NotFoundException('Return record not found');
+      }
+      bill.returnEvents = bill.returnEvents.filter(
+        (ev) => !toRemove.has(ev._id.toString()),
+      );
+    } else {
+      const originalLen = bill.payments.length;
+      bill.payments = bill.payments.filter(
+        (p) => p._id.toString() !== paymentId,
+      );
+
+      if (bill.payments.length === originalLen) {
+        throw new NotFoundException('Payment record not found');
+      }
+
+      const linkedIds = new Set(
+        (paymentReturnMap.get(paymentId) ?? []).map((oid) => oid.toString()),
+      );
+      if (linkedIds.size > 0) {
+        bill.returnEvents = bill.returnEvents.filter(
+          (ev) => !linkedIds.has(ev._id.toString()),
+        );
+      }
+    }
+
+    for (const item of bill.items) {
+      item.returnedQuantity = bill.returnEvents
+        .filter((ev) => ev.itemId.toString() === item._id.toString())
+        .reduce((sum, ev) => sum + ev.quantityReturned, 0);
     }
 
     this.recomputeBillState(bill, new Date());
@@ -635,11 +867,67 @@ export class BillsService {
       Math.max(0, totalEstimatedBillAmount - bill.paidAmount).toFixed(2),
     );
 
+    const paymentReturnMap = this.resolvePaymentReturnMap(bill);
+    const eventToPaymentMap = new Map<string, string>();
+    for (const [pId, evIds] of paymentReturnMap.entries()) {
+      for (const evId of evIds) {
+        eventToPaymentMap.set(evId.toString(), pId);
+      }
+    }
+
+    // Group any legacy unlinked return events (e.g. Rs.0 returns recorded earlier)
+    const unlinkedByTs = new Map<number, typeof bill.returnEvents>();
+    for (const ev of bill.returnEvents) {
+      if (!eventToPaymentMap.has(ev._id.toString())) {
+        const ts = ev.returnedAt.getTime();
+        const group = unlinkedByTs.get(ts) ?? [];
+        group.push(ev);
+        unlinkedByTs.set(ts, group);
+      }
+    }
+
     const raw = bill.toObject();
+
+    const syntheticReturnPayments = Array.from(unlinkedByTs.entries()).map(
+      ([ts, events]) => {
+        const syntheticId = `unlinked_${ts}`;
+        for (const ev of events) {
+          eventToPaymentMap.set(ev._id.toString(), syntheticId);
+        }
+        return {
+          _id: syntheticId,
+          amount: 0,
+          method: PaymentMethod.CASH,
+          paidAt: new Date(ts),
+          note: 'Tool returned (no payment)',
+          linkedReturnEventIds: events.map((ev) => ev._id.toString()),
+        };
+      },
+    );
+
+    const enrichedPayments = [
+      ...raw.payments.map((p) => ({
+        ...p,
+        linkedReturnEventIds: (
+          paymentReturnMap.get(p._id.toString()) ?? []
+        ).map((oid) => oid.toString()),
+      })),
+      ...syntheticReturnPayments,
+    ].sort(
+      (a, b) => new Date(a.paidAt).getTime() - new Date(b.paidAt).getTime(),
+    );
 
     return {
       ...raw,
       items: enrichedItems,
+      returnEvents: raw.returnEvents.map((ev) => ({
+        ...ev,
+        paymentId:
+          ev.paymentId?.toString() ??
+          eventToPaymentMap.get(ev._id.toString()) ??
+          null,
+      })),
+      payments: enrichedPayments,
       summary: {
         asOf: effectiveAsOf.toISOString(),
         elapsedMs: duration.elapsedMs,
@@ -657,6 +945,118 @@ export class BillsService {
         estimatedTotalDue,
       },
     };
+  }
+
+  /**
+   * Resolves which ReturnEvent documents belong to each PaymentRecord.
+   * Uses explicit `ev.paymentId` first, and safely falls back to timestamp + note/amount
+   * matching only for legacy return events created before `paymentId` existed (`ev.paymentId === undefined`).
+   */
+  private resolvePaymentReturnMap(
+    bill: BillDocument,
+  ): Map<string, Types.ObjectId[]> {
+    const map = new Map<string, Types.ObjectId[]>();
+    for (const p of bill.payments) {
+      map.set(p._id.toString(), []);
+    }
+
+    const paymentIdSet = new Set(bill.payments.map((p) => p._id.toString()));
+    const legacyUnlinkedByTs = new Map<number, typeof bill.returnEvents>();
+
+    for (const ev of bill.returnEvents) {
+      if (ev.paymentId) {
+        const key = ev.paymentId.toString();
+        if (paymentIdSet.has(key)) {
+          map.get(key)!.push(ev._id);
+        }
+      } else if (ev.paymentId === undefined) {
+        const ts = ev.returnedAt.getTime();
+        const list = legacyUnlinkedByTs.get(ts) ?? [];
+        list.push(ev);
+        legacyUnlinkedByTs.set(ts, list);
+      }
+    }
+
+    const nonReturnNotes = new Set([
+      'Advance payment',
+      'Subsequent payment',
+      'Balance settlement payment',
+      'Payment collected without tool return',
+      'Partial bill settlement',
+    ]);
+
+    for (const [ts, eventsAtTs] of legacyUnlinkedByTs.entries()) {
+      const candidates = bill.payments.filter(
+        (p) =>
+          p.paidAt.getTime() === ts &&
+          (map.get(p._id.toString())?.length ?? 0) === 0 &&
+          !nonReturnNotes.has((p.note || '').trim()),
+      );
+
+      if (candidates.length === 0) {
+        continue;
+      }
+
+      if (candidates.length === 1) {
+        map.get(candidates[0]._id.toString())!.push(...eventsAtTs.map((e) => e._id));
+        continue;
+      }
+
+      let pool = [...eventsAtTs];
+      const unmatchedCandidates: typeof candidates = [];
+
+      for (const candidate of candidates) {
+        const matched = this.findSubsetMatchingAmount(pool, candidate.amount);
+        if (matched) {
+          const matchedSet = new Set(matched.map((e) => e._id.toString()));
+          map
+            .get(candidate._id.toString())!
+            .push(...matched.map((e) => e._id));
+          pool = pool.filter((e) => !matchedSet.has(e._id.toString()));
+        } else {
+          unmatchedCandidates.push(candidate);
+        }
+      }
+
+      if (unmatchedCandidates.length > 0 && pool.length > 0) {
+        unmatchedCandidates.forEach((candidate, idx) => {
+          if (idx === unmatchedCandidates.length - 1) {
+            map.get(candidate._id.toString())!.push(...pool.map((e) => e._id));
+            pool = [];
+          } else if (pool.length > 0) {
+            const first = pool.shift()!;
+            map.get(candidate._id.toString())!.push(first._id);
+          }
+        });
+      }
+    }
+
+    return map;
+  }
+
+  private findSubsetMatchingAmount<T extends { lineAmount: number }>(
+    events: T[],
+    targetAmount: number,
+  ): T[] | null {
+    if (events.length === 0 || events.length > 20) return null;
+
+    const dfs = (index: number, sum: number, chosen: T[]): T[] | null => {
+      if (chosen.length > 0 && Math.abs(sum - targetAmount) <= 0.01) {
+        return chosen;
+      }
+      if (index >= events.length || sum > targetAmount + 0.01) {
+        return null;
+      }
+      const take = dfs(
+        index + 1,
+        sum + events[index].lineAmount,
+        [...chosen, events[index]],
+      );
+      if (take) return take;
+      return dfs(index + 1, sum, chosen);
+    };
+
+    return dfs(0, 0, []);
   }
 
   private escapeRegex(value: string): string {

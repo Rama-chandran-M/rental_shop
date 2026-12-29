@@ -190,6 +190,7 @@ export const api = {
       method?: PaymentMethod;
       paidAt?: string;
       note?: string;
+      returns?: Array<{ itemId: string; quantity: number }>;
     },
   ) =>
     request<Bill>(`/bills/${billId}/payments/${paymentId}`, {

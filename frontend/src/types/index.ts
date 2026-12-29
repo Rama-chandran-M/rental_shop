@@ -63,6 +63,7 @@ export interface ReturnEvent {
   daysCharged: number;
   dailyRate: number;
   lineAmount: number;
+  paymentId?: string | null;
 }
 
 export interface PaymentRecord {
@@ -71,6 +72,7 @@ export interface PaymentRecord {
   method: PaymentMethod;
   paidAt: string;
   note: string;
+  linkedReturnEventIds?: string[];
 }
 
 export interface BillSummary {

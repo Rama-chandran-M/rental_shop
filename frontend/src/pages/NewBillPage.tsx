@@ -53,7 +53,7 @@ export function NewBillPage({ config, onBillCreated }: NewBillPageProps) {
   const [customerAddress, setCustomerAddress] = useState('');
   const [idCardType, setIdCardType] = useState<IdCardType>('AADHAAR');
   const [idCardNumber, setIdCardNumber] = useState('');
-  const [advanceAmountInput, setAdvanceAmountInput] = useState('');
+  const [advanceAmountInput, setAdvanceAmountInput] = useState('0');
   const [advancePaymentMethod, setAdvancePaymentMethod] =
     useState<PaymentMethod>('CASH');
   const [notes, setNotes] = useState('');
@@ -187,6 +187,14 @@ export function NewBillPage({ config, onBillCreated }: NewBillPageProps) {
         notes: notes.trim() || undefined,
       });
 
+      setCustomerName('');
+      setMobileNumber('');
+      setCustomerAddress('');
+      setIdCardNumber('');
+      setAdvanceAmountInput('0');
+      setAdvancePaymentMethod('CASH');
+      setNotes('');
+      setItems([{ toolId: '', quantity: 1 }]);
       setSuccessMsg(`Bill ${created.billNo} created with status OPEN.`);
       onBillCreated(created);
     } catch (err) {
@@ -223,6 +231,7 @@ export function NewBillPage({ config, onBillCreated }: NewBillPageProps) {
 
       <form
         onSubmit={handleSubmit}
+        autoComplete="off"
         className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-6 space-y-5 sm:space-y-6"
       >
         {/* Bill No & Date Time */}
@@ -233,6 +242,8 @@ export function NewBillPage({ config, onBillCreated }: NewBillPageProps) {
             </label>
             <input
               type="text"
+              name="bill_no_input"
+              autoComplete="off"
               required
               value={billNo}
               onChange={(e) => setBillNo(e.target.value)}
@@ -271,6 +282,8 @@ export function NewBillPage({ config, onBillCreated }: NewBillPageProps) {
               </label>
               <input
                 type="text"
+                name="customer_name"
+                autoComplete="off"
                 required
                 value={customerName}
                 onChange={(e) => setCustomerName(e.target.value)}
@@ -285,6 +298,8 @@ export function NewBillPage({ config, onBillCreated }: NewBillPageProps) {
               </label>
               <input
                 type="tel"
+                name="customer_mobile"
+                autoComplete="off"
                 inputMode="numeric"
                 pattern="\d{10}"
                 maxLength={10}
@@ -304,6 +319,8 @@ export function NewBillPage({ config, onBillCreated }: NewBillPageProps) {
               Customer Address *
             </label>
             <textarea
+              name="customer_address"
+              autoComplete="off"
               required
               rows={2}
               value={customerAddress}
@@ -319,6 +336,7 @@ export function NewBillPage({ config, onBillCreated }: NewBillPageProps) {
                 ID Card Type *
               </label>
               <select
+                name="id_card_type"
                 value={idCardType}
                 onChange={(e) => setIdCardType(e.target.value as IdCardType)}
                 className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-base sm:text-sm bg-white focus:ring-2 focus:ring-amber-500 outline-none"
@@ -335,6 +353,8 @@ export function NewBillPage({ config, onBillCreated }: NewBillPageProps) {
               </label>
               <input
                 type="text"
+                name="id_card_number"
+                autoComplete="off"
                 value={idCardNumber}
                 onChange={(e) => setIdCardNumber(e.target.value)}
                 placeholder="Last 4 digits or ID number"
@@ -502,10 +522,18 @@ export function NewBillPage({ config, onBillCreated }: NewBillPageProps) {
               </label>
               <input
                 type="number"
+                name="advance_paid_amount"
+                autoComplete="off"
                 inputMode="decimal"
                 min="0"
                 step="0.01"
                 value={advanceAmountInput}
+                onFocus={(e) => {
+                  if (e.target.value === '0') setAdvanceAmountInput('');
+                }}
+                onBlur={(e) => {
+                  if (e.target.value.trim() === '') setAdvanceAmountInput('0');
+                }}
                 onChange={(e) => setAdvanceAmountInput(e.target.value)}
                 placeholder="0"
                 className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-base sm:text-sm font-bold text-slate-900 focus:ring-2 focus:ring-amber-500 outline-none"

@@ -59,6 +59,9 @@ export class ReturnEvent {
 
   @Prop({ required: true, min: 0 })
   lineAmount!: number;
+
+  @Prop({ type: Types.ObjectId, required: false })
+  paymentId?: Types.ObjectId | null;
 }
 
 export const ReturnEventSchema = SchemaFactory.createForClass(ReturnEvent);
